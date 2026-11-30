@@ -134,6 +134,10 @@ fn error_step(target: &'static str, status: u16) -> Step {
 }
 
 fn mock(steps: Vec<Step>) -> (Config, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
+    mock_with_auth(steps, None)
+}
+
+fn mock_with_auth(steps: Vec<Step>, cli_user: Option<u64>) -> (Config, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
@@ -233,7 +237,7 @@ fn mock(steps: Vec<Step>) -> (Config, Arc<Mutex<Vec<String>>>, thread::JoinHandl
                 request.lines().next().unwrap().contains(step.target),
                 "{request}"
             );
-            let auth = if step.target.contains("/api/graphql") {
+            let auth = if cli_user.is_some() || step.target.contains("/api/graphql") {
                 "authorization: bearer fixture-secret"
             } else {
                 "private-token: fixture-secret"
@@ -257,12 +261,38 @@ fn mock(steps: Vec<Step>) -> (Config, Arc<Mutex<Vec<String>>>, thread::JoinHandl
     });
     (
         Config {
-            url: format!("http://{address}/gitlab"),
-            token: "fixture-secret".into(),
+            url: if cli_user.is_some() { format!("http://{address}") } else { format!("http://{address}/gitlab") },
+            token: if cli_user.is_some() { String::new() } else { "fixture-secret".into() },
+            cli_user,
         },
         requests,
         handle,
     )
+}
+
+#[test]
+fn cli_credential_is_bound_to_the_inbox_account_before_reading() {
+    let (config, requests, server) = mock_with_auth(vec![get("/api/v4/user", user(8))], Some(7));
+    let mut context = Context::new(&config).unwrap();
+    let credential = header::HeaderValue::from_static("fixture-secret");
+    let error = run(context.verify_credential(7, credential)).unwrap_err();
+    server.join().unwrap();
+    assert_eq!(error.kind, "unauthorized");
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert!(context.cli_user.is_none());
+
+    let (config, requests, server) = mock_with_auth(vec![
+        get("/api/v4/user", user(7)),
+        get("/api/v4/merge_requests", json!([])),
+    ], Some(7));
+    let mut context = Context::new(&config).unwrap();
+    run(async {
+        context.verify_credential(7, header::HeaderValue::from_static("fixture-secret")).await.unwrap();
+        assert_eq!(context.user().await.unwrap().id, 7);
+        assert_eq!(context.get(&["merge_requests"], &[]).await.unwrap(), json!([]));
+    });
+    server.join().unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }
 
 fn run<F: std::future::Future>(future: F) -> F::Output {
@@ -620,6 +650,7 @@ fn cached_message_revisions_preserve_rest_millisecond_precision() {
     let config = Config {
         url: "https://gitlab.example.test/".into(),
         token: "fixture-secret".into(),
+        cli_user: None,
     };
     let mut known = message_summary(&config);
     known.updated_at = "2026-10-06T00:00:00.123Z".into();
@@ -757,6 +788,7 @@ fn strict_account_instance_and_open_urls_preserve_subpaths_and_ports() {
     let config = Config {
         url: "https://gitlab.example.test:8443/instance/".into(),
         token: "fixture-secret".into(),
+        cli_user: None,
     };
     let context = Context::new(&config).unwrap();
     assert_eq!(
@@ -800,6 +832,7 @@ fn strict_account_instance_and_open_urls_preserve_subpaths_and_ports() {
         let invalid = Config {
             url: url.into(),
             token: "fixture-secret".into(),
+            cli_user: None,
         };
         let error = validate_config(&invalid).unwrap_err();
         assert_eq!(error.kind, "invalid_config");
@@ -894,6 +927,7 @@ fn project_namespace_uses_authoritative_references_or_same_instance_web_url_and_
     let config = Config {
         url: "https://gitlab.example.test/instance".into(),
         token: "fixture-secret".into(),
+        cli_user: None,
     };
     let context = Context::new(&config).unwrap();
     let identity = decode(user(7)).unwrap();
@@ -2427,4 +2461,38 @@ fn participant_update_rechecks_application_context_immediately_before_put() {
         .unwrap()
         .iter()
         .all(|request| request.starts_with("GET ")));
+}
+
+#[test]
+fn assignment_probe_reads_only_first_updated_pages_and_detects_changes() {
+    let identity: User = decode(user(7)).unwrap();
+    let mut assignee = get(
+        "assignee_id=7",
+        json!([{"id": 101, "updated_at": "2026-10-06T00:00:00Z", "draft": false}]),
+    );
+    assignee.headers.push(("X-Total", "1".into()));
+    let (config, requests, server) = mock(vec![assignee, get("reviewer_id=7", json!([]))]);
+    let first = run(probe(&config, &identity)).unwrap();
+    server.join().unwrap();
+    let recorded = requests.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2);
+    for request in &recorded {
+        let line = request.lines().next().unwrap();
+        assert!(line.contains("per_page=20") && line.contains("page=1"), "{line}");
+        assert!(line.contains("order_by=updated_at") && line.contains("sort=desc"), "{line}");
+        assert!(line.contains("state=opened"), "{line}");
+    }
+
+    let (config, _, server) = mock(vec![
+        get("assignee_id=7", json!([{"id": 101, "updated_at": "2026-10-06T00:00:00Z", "draft": false}])),
+        get("reviewer_id=7", json!([{"id": 101, "updated_at": "2026-10-06T00:00:00Z"}])),
+    ]);
+    let second = run(probe(&config, &identity)).unwrap();
+    server.join().unwrap();
+    assert_ne!(first, second);
+    assert!(!second.contains("fixture-secret"));
+
+    let (config, _, server) = mock(vec![get("assignee_id=7", json!({"message": "nope"}))]);
+    assert_eq!(run(probe(&config, &identity)).unwrap_err().kind, "invalid_response");
+    server.join().unwrap();
 }

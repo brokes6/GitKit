@@ -113,13 +113,13 @@ fn gitlab_creation_uses_the_empty_project_contract_and_maps_both_visibilities() 
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     for private in [true, false] {
         let (url, worker) = gitlab_response("201 Created", r#"{"http_url_to_repo":"https://gitlab.example.invalid/me/project.git","web_url":"https://gitlab.example.invalid/me/project","path_with_namespace":"me/project"}"#);
-        let repo = runtime.block_on(gitlab_create_repo(url, "fixture-token".into(), " project ".into(), private, " description ".into())).unwrap();
+        let repo = runtime.block_on(gitlab_create_project(&url.parse().unwrap(), &reqwest::header::HeaderValue::from_static("fixture-token"), " project ", private, " description ")).unwrap();
         assert_eq!(repo.full_name, "me/project");
         assert!(repo.clone_url.ends_with(".git"));
         assert!(repo.html_url.ends_with("/project"));
         let request = worker.join().unwrap();
         assert!(request.starts_with("POST /api/v4/projects HTTP/1.1"));
-        assert!(request.to_ascii_lowercase().contains("private-token: fixture-token\r\n"));
+        assert!(request.to_ascii_lowercase().contains("authorization: bearer fixture-token\r\n"));
         let body: serde_json::Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
         assert_eq!(body, serde_json::json!({"name":"project","path":"project","description":"description",
             "visibility": if private {"private"} else {"public"}, "initialize_with_readme":false}));
@@ -135,7 +135,7 @@ fn gitlab_creation_surfaces_authentication_and_missing_response_fields() {
         ("201 Created", r#"{"id":1}"#, "仓库已创建"),
     ] {
         let (url, worker) = gitlab_response(status, body);
-        let error = runtime.block_on(gitlab_create_repo(url, "fixture-token".into(), "project".into(), true, "".into())).err().unwrap();
+        let error = runtime.block_on(gitlab_create_project(&url.parse().unwrap(), &reqwest::header::HeaderValue::from_static("fixture-token"), "project", true, "")).err().unwrap();
         assert!(error.contains(expected), "{error}");
         worker.join().unwrap();
     }

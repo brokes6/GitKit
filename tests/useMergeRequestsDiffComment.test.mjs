@@ -25,7 +25,7 @@ const source = ts.transpileModule(readFileSync(new URL('../src/useMergeRequests.
 function harness(handler = () => undefined) {
   const slots = [], effectDeps = [], cleanups = [], effects = [], calls = [];
   let cursor = 0, accountEpoch = 1, listener;
-  let props = {url:'https://gitlab.example',token:'test-token',credentialRevision:1};
+  let props = {url:'https://gitlab.example',credentialRevision:1};
   const react = {
     useState(initial) {
       const index = cursor++;
@@ -53,6 +53,7 @@ function harness(handler = () => undefined) {
     calls.push({command,args});
     const handled = handler(command,args);
     if (handled !== undefined) return handled;
+    if (command === 'glab_account_identity') return accountEpoch;
     if (command === 'mr_configure') return {...snapshot,epoch:accountEpoch};
     if (command === 'mr_snapshot' || command === 'mr_refresh') return {...snapshot,epoch:accountEpoch};
     if (command === 'mr_detail') return args.mrId === detail.summary.id ? detail
@@ -79,7 +80,7 @@ function harness(handler = () => undefined) {
     return result;
   };
   const settle = async () => {
-    for (let i=0;i<8;i++) await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
     return render();
   };
   return {

@@ -17,10 +17,10 @@ const empty = (key: string): Store => ({ key, snapshot: null, selectedId: null, 
   discussions: [], discussionsLoaded: false, discussionsLoading: false, discussionsError: null });
 
 /** The account inbox survives local repository switches; Rust owns every timer. */
-export function useMergeRequests({ url, token, credentialRevision, language }: {
-  url: string; token: string; credentialRevision: number; language?: string;
+export function useMergeRequests({ url, credentialRevision, language }: {
+  url: string; credentialRevision: number; language?: string;
 }) {
-  const enabled = !!token.trim() && isTauri();
+  const enabled = !!url.trim() && isTauri();
   const instanceUrl = url.trim() || "https://gitlab.com";
   const key = JSON.stringify(["gitlab", instanceUrl, credentialRevision, enabled]);
   const keyRef = useRef(key); keyRef.current = key;
@@ -39,14 +39,20 @@ export function useMergeRequests({ url, token, credentialRevision, language }: {
   const renderedSelection = selectionRequest.current;
   const diffCommentInFlight = useRef(false);
   const participantRequest = useRef(0), participantsInFlight = useRef(false);
-  const configureNative = useCallback(() => invoke<MrSnapshot>("mr_configure", {config:enabled ? {
-    accountKey:"gitlab",url:instanceUrl,token,
-  } : null}), [enabled,instanceUrl,token]);
+  const configureNative = useCallback(async (expectedKey: string, reconnect = false) => {
+    const userId = enabled ? await invoke<number>("glab_account_identity", { instanceUrl }) : null;
+    if (keyRef.current !== expectedKey) return null;
+    return invoke<MrSnapshot>("mr_configure", { config: userId === null ? null : {
+      accountKey: "gitlab", url: instanceUrl, userId, reconnect,
+    } });
+  }, [enabled, instanceUrl]);
 
   const applySnapshot = useCallback((snapshot: MrSnapshot, expectedKey: string) => {
     if (keyRef.current !== expectedKey || epochRef.current !== snapshot.epoch) return;
+    if (snapshot.error?.kind === "unauthorized") lastDiff.current = null;
     setStored((previous) => {
       if (previous.key !== expectedKey || (previous.snapshot && snapshot.revision <= previous.snapshot.revision)) return previous;
+      if (snapshot.error?.kind === "unauthorized") return { ...empty(expectedKey), snapshot };
       const latest = snapshot.selectedDetail?.summary.id === previous.selectedId ? snapshot.selectedDetail : previous.latest;
       return { ...previous, snapshot, latest, syncError: snapshot.error || snapshot.stale ? previous.syncError : null };
     });
@@ -62,28 +68,51 @@ export function useMergeRequests({ url, token, credentialRevision, language }: {
     detailRequest.current++; diffRequest.current++; discussionRequest.current++;
     setStored(empty(key));
     if (!isTauri()) return;
+    let checking = true;
     const configure = async () => {
       if (!enabled) {
         // Deactivate the native service locally; disabled accounts have no subscriptions or reads.
-        await configureNative();
+        await configureNative(key);
         return;
       }
       unlisten = await listen<MrSnapshot>("merge-request-state", ({payload}) => {
         if (!disposed) applySnapshot(payload, key);
       });
       if (disposed) { unlisten(); return; }
-      const snapshot = await configureNative();
-      if (disposed || keyRef.current !== key) return;
+      const snapshot = await configureNative(key, true);
+      if (!snapshot || disposed || keyRef.current !== key) return;
       epochRef.current = snapshot.epoch;
       setStored((previous) => previous.key === key ? {...previous,snapshot} : previous);
       // Recover any completion event that arrived before the configure handshake.
       const current = await invoke<MrSnapshot>("mr_snapshot");
       if (!disposed) applySnapshot(current, key);
     };
-    void configure().catch((error) => {
+    const reportFailure = (error: unknown) => {
       if (!disposed) setStored((previous) => previous.key === key ? {...previous,syncError:mrErrorMessage(error)} : previous);
-    });
-    return () => { disposed = true; unlisten?.(); };
+    };
+    const onFocus = () => {
+      if (!enabled || checking) return;
+      checking = true;
+      void configureNative(key, true).then(snapshot => {
+        if (!snapshot || disposed || keyRef.current !== key) return;
+        if (snapshot.epoch === epochRef.current) {
+          applySnapshot(snapshot, key);
+        } else {
+          epochRef.current = snapshot.epoch;
+          lastDiff.current = null;
+          setStored({...empty(key), snapshot});
+        }
+      }).catch(reportFailure).finally(() => { checking = false; });
+    };
+    window.addEventListener("focus", onFocus);
+    void configure().catch(async error => {
+      if (!disposed && keyRef.current === key) {
+        reportFailure(error);
+        // A newly selected instance must not leave the previous inbox polling.
+        await invoke("mr_configure", { config: null }).catch(reportFailure);
+      }
+    }).finally(() => { checking = false; });
+    return () => { disposed = true; window.removeEventListener("focus", onFocus); unlisten?.(); };
   }, [key, enabled, configureNative, applySnapshot]);
 
   useEffect(() => {
@@ -106,13 +135,16 @@ export function useMergeRequests({ url, token, credentialRevision, language }: {
     const request = detailRequest.current;
     let refreshingDetail = false;
     try {
-      // Retry a failed configuration handshake without requiring a credential edit.
-      if (enabled && epochRef.current === null) {
-        const configured = await configureNative();
-        if (keyRef.current !== requestKey) return;
-        epochRef.current = configured.epoch;
-        setStored((previous) => previous.key === requestKey ? {...previous,snapshot:configured} : previous);
-        storeRef.current = {...storeRef.current,snapshot:configured};
+      if (enabled) {
+        const configured = await configureNative(requestKey, true);
+        if (!configured || keyRef.current !== requestKey) return;
+        if (configured.epoch !== epochRef.current) {
+          epochRef.current = configured.epoch;
+          lastDiff.current = null;
+          const next = { ...empty(requestKey), snapshot: configured };
+          storeRef.current = next;
+          setStored(next);
+        }
       }
       const expected = context();
       const snapshot = await invoke<MrSnapshot>("mr_refresh", {force:true});

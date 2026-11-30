@@ -1,11 +1,11 @@
-use reqwest::Url;
+use reqwest::{header::HeaderValue, Url};
 use serde_json::Value;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Keep the API protocol and hostname (including any non-default port) together.
-fn cli_endpoint(instance: &str) -> Result<Url, String> {
+pub(crate) fn cli_endpoint(instance: &str) -> Result<Url, String> {
     let url = Url::parse(instance).map_err(|_| "请输入 GitLab 的 HTTP 或 HTTPS 实例地址")?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host().is_none()
@@ -20,21 +20,107 @@ fn cli_endpoint(instance: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+static GIT_INSTANCE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+#[tauri::command]
+pub fn glab_set_git_instance(instance_url: String) -> Result<(), String> {
+    let instance = if instance_url.is_empty() {
+        None
+    } else {
+        Some(cli_endpoint(&instance_url)?.origin().ascii_serialization())
+    };
+    *GIT_INSTANCE.write().map_err(|_| "无法更新 glab 连接")? = instance;
+    Ok(())
+}
+
+pub(crate) fn configure_git_helper(cmd: &mut std::process::Command) {
+    let Ok(instance) = GIT_INSTANCE.read() else {
+        return;
+    };
+    let Some(origin) = instance.as_deref() else {
+        return;
+    };
+    // glab stores accounts by bare hostname. Git selects this helper by the
+    // full origin first, so custom ports never match an unrelated remote.
+    let Ok(url) = Url::parse(origin) else { return };
+    let Some(host) = url.host_str() else { return };
+    cmd.env("GITKIT_GLAB_HOST", host);
+    cmd.arg("-c").arg(format!("credential.{origin}.helper="));
+    cmd.arg("-c").arg(format!(
+        r#"credential.{origin}.helper=!f() {{
+        if test "$1" = get; then
+            while IFS= read -r line; do
+                case "$line" in
+                    host=*) printf 'host=%s\n' "$GITKIT_GLAB_HOST" ;;
+                    *) printf '%s\n' "$line" ;;
+                esac
+            done | glab auth git-credential get
+        fi
+    }}; f"#
+    ));
+    cmd.arg("-c")
+        .arg(format!("http.{origin}.followRedirects=false"));
+    clean_environment(cmd);
+}
+
+fn clean_environment(cmd: &mut std::process::Command) {
+    for var in [
+        "GLAB_DEBUG_HTTP",
+        "GLAB_DEBUG",
+        "GITLAB_TOKEN",
+        "GITLAB_ACCESS_TOKEN",
+        "OAUTH_TOKEN",
+        "CI_JOB_TOKEN",
+        "GITLAB_REPO",
+        "GITLAB_HOST",
+        "GLAB_ENABLE_CI_AUTOLOGIN",
+        "GITLAB_URI",
+        "GITLAB_URL",
+        "GITLAB_API_HOST",
+        "GLAB_API_PROTOCOL",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.env("GLAB_SEND_TELEMETRY", "false")
+        .env("GLAB_CHECK_UPDATE", "false");
+}
+
 // glab diagnostics may contain credentials, headers or response bodies. Only
 // return fixed, translated descriptions for recognized failures.
 fn failure_message(stderr: &[u8], account_check: bool) -> &'static str {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     let has = |patterns: &[&str]| patterns.iter().any(|p| text.contains(*p));
-    if has(&["http 401", "401 unauthorized", "not been authenticated", "not logged in", "glab auth login"]) {
+    if has(&[
+        "http 401",
+        "401 unauthorized",
+        "not been authenticated",
+        "not logged in",
+        "glab auth login",
+    ]) {
         "glab 尚未登录此实例或凭据已失效，请在终端重新登录"
     } else if has(&["http 403", "403 forbidden"]) {
-        if account_check { "GitLab 拒绝读取 glab 账号，请检查 CLI 凭据的 API 访问权限" }
-        else { "GitLab 拒绝此操作，请检查 glab 账号的项目权限" }
+        if account_check {
+            "GitLab 拒绝读取 glab 账号，请检查 CLI 凭据的 API 访问权限"
+        } else {
+            "GitLab 拒绝此操作，请检查 glab 账号的项目权限"
+        }
     } else if has(&["x509:", "certificate verify", "certificate signed"]) {
         "glab 无法验证 GitLab 证书，请检查证书信任设置"
-    } else if has(&["http response to https client", "first record does not look like a tls handshake", "client sent an http request to an https server"]) {
+    } else if has(&[
+        "http response to https client",
+        "first record does not look like a tls handshake",
+        "client sent an http request to an https server",
+    ]) {
         "GitLab API 协议不匹配，请核对实例地址的 http 或 https"
-    } else if has(&["no such host", "could not resolve", "name resolution", "connection refused", "network is unreachable", "no route to host", "proxyconnect"]) {
+    } else if has(&[
+        "no such host",
+        "could not resolve",
+        "name resolution",
+        "connection refused",
+        "network is unreachable",
+        "no route to host",
+        "proxyconnect",
+    ]) {
         "glab 无法连接 GitLab，请检查实例地址、网络和代理"
     } else if has(&["timeout", "timed out", "deadline exceeded"]) {
         "glab 请求超时"
@@ -45,83 +131,146 @@ fn failure_message(stderr: &[u8], account_check: bool) -> &'static str {
     }
 }
 
-pub(crate) async fn api(instance: &str, endpoint: &str, body: Option<Value>) -> Result<Value, String> {
-    let url = cli_endpoint(instance)?;
-    let host = url.host_str().ok_or("请输入 GitLab 的 HTTP 或 HTTPS 实例地址")?;
-    // glab api accepts only the bare hostname for the account selector.
-    // Bind its API destination separately so a non-default port is preserved.
-    let api_host = match url.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_string(),
-    };
+pub(crate) const LOGIN_REQUIRED: &str = "glab 尚未登录此实例或凭据已失效，请在终端重新登录";
+
+/// Read the saved CLI credential through its official helper. The secret is
+/// held only in the native operation and never sent to the renderer or logs.
+pub(crate) async fn credential(instance: &Url) -> Result<HeaderValue, String> {
+    let url = cli_endpoint(instance.as_str())?;
+    let host = url
+        .host_str()
+        .ok_or("请输入 GitLab 的 HTTP 或 HTTPS 实例地址")?;
     let mut cmd = crate::git::command("glab");
     #[cfg(target_os = "macos")]
     cmd.env("PATH", crate::git::augmented_path());
-    // Keep repository-local CLI configuration and ambient CI credentials out of this flow.
-    let neutral = std::env::current_exe().map_err(|e| e.to_string())?;
-    let root = neutral.ancestors().last().ok_or("无法定位系统目录")?;
-    cmd.current_dir(root);
-    for var in [
-        "GLAB_DEBUG_HTTP",
-        "GITLAB_TOKEN",
-        "GITLAB_ACCESS_TOKEN",
-        "OAUTH_TOKEN",
-        "CI_JOB_TOKEN",
-        "GITLAB_REPO",
-        "GITLAB_HOST",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GLAB_ENABLE_CI_AUTOLOGIN",
-        "GITLAB_URI",
-        "GITLAB_URL",
-    ] {
-        cmd.env_remove(var);
-    }
-    cmd.env("GLAB_CHECK_UPDATE", "false")
-        .env("GLAB_API_PROTOCOL", url.scheme())
-        .env("GITLAB_API_HOST", api_host)
-        .env("NO_COLOR", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args([
-            "api",
-            "--hostname",
-            host,
-            "--method",
-            if body.is_some() { "POST" } else { "GET" },
-        ]);
-    if body.is_some() {
-        cmd.args(["--input", "-"]);
-    }
-    cmd.arg("--")
-        .arg(endpoint.trim_start_matches('/'))
-        .stdin(if body.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+    let executable = std::env::current_exe().map_err(|_| "无法定位系统目录")?;
+    cmd.current_dir(executable.ancestors().last().ok_or("无法定位系统目录")?);
+    clean_environment(&mut cmd);
+    cmd.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
+    let child = tokio::process::Command::from(cmd)
+        .args(["auth", "git-credential", "get"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = tokio::process::Command::from(cmd)
+        .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|_| "无法启动 glab，请先安装 GitLab CLI".to_string())?;
-    let send = async move {
-        if let Some(body) = body {
-            let mut stdin = child.stdin.take().ok_or("无法写入 glab")?;
-            stdin
-                .write_all(body.to_string().as_bytes())
-                .await
-                .map_err(|e| e.to_string())?;
+        .map_err(|_| "无法启动 glab，请先安装 GitLab CLI")?;
+    let input = format!("protocol={}\nhost={host}\n\n", url.scheme());
+    let get = async move {
+        let mut child = child;
+        let mut stdin = child.stdin.take().ok_or(LOGIN_REQUIRED)?;
+        stdin
+            .write_all(input.as_bytes())
+            .await
+            .map_err(|_| LOGIN_REQUIRED)?;
+        drop(stdin);
+        let mut bytes = Vec::new();
+        child
+            .stdout
+            .take()
+            .ok_or(LOGIN_REQUIRED)?
+            .take(64 * 1024)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| LOGIN_REQUIRED)?;
+        if bytes.len() >= 64 * 1024 || !child.wait().await.map_err(|_| LOGIN_REQUIRED)?.success() {
+            return Err(LOGIN_REQUIRED.to_string());
         }
-        let output = child.wait_with_output().await.map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(failure_message(&output.stderr, endpoint == "user").to_string());
-        }
-        serde_json::from_slice(&output.stdout).map_err(|_| "glab 返回了无效的 JSON".into())
+        let password = bytes
+            .split(|byte| *byte == b'\n')
+            .find_map(|line| line.strip_prefix(b"password="))
+            .filter(|value| !value.is_empty())
+            .ok_or(LOGIN_REQUIRED)?;
+        let mut credential = HeaderValue::from_bytes(password).map_err(|_| LOGIN_REQUIRED)?;
+        credential.to_str().map_err(|_| LOGIN_REQUIRED)?;
+        credential.set_sensitive(true);
+        bytes.fill(0);
+        Ok(credential)
     };
-    tokio::time::timeout(Duration::from_secs(30), send)
+    tokio::time::timeout(Duration::from_secs(10), get)
         .await
         .map_err(|_| "glab 请求超时".to_string())?
+}
+
+pub(crate) async fn api(
+    instance: &str,
+    endpoint: &str,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let base = cli_endpoint(instance)?;
+    let credential = credential(&base).await?;
+    let mut response = request(&base, endpoint, body, &credential).await?;
+    if !response.status().is_success() {
+        if response.status().is_redirection() {
+            return Err("GitLab 地址发生重定向，请更新实例或仓库地址后重试".into());
+        }
+        return Err(failure_message(
+            format!("HTTP {}", response.status().as_u16()).as_bytes(),
+            endpoint == "user",
+        )
+        .into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "无法读取 glab 响应")? {
+        if bytes.len().saturating_add(chunk.len()) > 8 * 1024 * 1024 {
+            return Err("GitLab 响应超过读取上限，本次数据未完成同步".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "glab 返回了无效的 JSON".into())
+}
+
+pub(crate) async fn request(
+    base: &Url,
+    endpoint: &str,
+    body: Option<Value>,
+    credential: &HeaderValue,
+) -> Result<reqwest::Response, String> {
+    let request_url = base
+        .join(&format!("api/v4/{}", endpoint.trim_start_matches('/')))
+        .map_err(|_| "无法读取 glab 响应")?;
+    if request_url.origin() != base.origin() || !request_url.path().starts_with("/api/v4/") {
+        return Err("无法读取 glab 响应".into());
+    }
+    let client = crate::network::client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|_| "无法创建 GitLab 连接")?;
+    let mut request = client
+        .request(
+            if body.is_some() {
+                reqwest::Method::POST
+            } else {
+                reqwest::Method::GET
+            },
+            request_url,
+        )
+        .bearer_auth(credential.to_str().map_err(|_| LOGIN_REQUIRED)?)
+        .header(reqwest::header::ACCEPT, "application/json");
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    request.send().await.map_err(|error| {
+        {
+            if error.is_timeout() {
+                "glab 请求超时"
+            } else {
+                "glab 无法连接 GitLab，请检查实例地址、网络和代理"
+            }
+        }
+        .to_string()
+    })
+}
+
+#[tauri::command]
+pub async fn glab_account_identity(instance_url: String) -> Result<u64, String> {
+    api(&instance_url, "user", None).await?["id"]
+        .as_u64()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| "无法确认 glab 登录账号".into())
 }
 
 #[tauri::command]
@@ -144,8 +293,16 @@ mod tests {
             ("HTTP 403: forbidden", true, "API 访问权限"),
             ("HTTP 403: forbidden", false, "项目权限"),
             ("dial tcp: no such host", true, "网络"),
-            ("http: server gave HTTP response to HTTPS client", true, "协议"),
-            ("x509: certificate signed by unknown authority", true, "证书"),
+            (
+                "http: server gave HTTP response to HTTPS client",
+                true,
+                "协议",
+            ),
+            (
+                "x509: certificate signed by unknown authority",
+                true,
+                "证书",
+            ),
             ("context deadline exceeded", true, "超时"),
             ("unrecognized failure", true, "登录状态"),
         ] {

@@ -138,7 +138,6 @@ export interface MergeRequestPopoverProps {
   theme: ThemeColors;
   snapshot: MrSnapshot | null;
   configured: boolean;
-  cliConnected?: boolean;
   error?: string | null;
   open: boolean;
   anchorRef: RefObject<HTMLButtonElement>;
@@ -149,7 +148,7 @@ export interface MergeRequestPopoverProps {
   repository?: string | null;
 }
 
-export function MergeRequestPopover({ theme, snapshot, configured, cliConnected, error, open, anchorRef, onClose, onSelect, onRefresh, onConfigure, repository }: MergeRequestPopoverProps) {
+export function MergeRequestPopover({ theme, snapshot, configured, error, open, anchorRef, onClose, onSelect, onRefresh, onConfigure, repository }: MergeRequestPopoverProps) {
   const [present, setPresent] = useState(open);
   const openRef = useRef(open);
   openRef.current = open;
@@ -294,7 +293,7 @@ export function MergeRequestPopover({ theme, snapshot, configured, cliConnected,
     }}><option value="repo">{tx("当前仓库")}</option><option value="all">{tx("所有项目")}</option></select>}<span>{tf("{0} 条相关请求", items.length)}</span></div>}
     {configured && <div className="gkm-filters" aria-label={tx("按我的角色筛选")}>{filters.map(([value, label]) => <button type="button" key={value} aria-pressed={filter === value} className={filter === value ? "is-selected" : ""} onClick={() => setFilter(value)}>{tx(label)}{hasCache && <span>{value === "all" ? items.length : items.filter(item => item.roles.includes(value)).length}</span>}</button>)}</div>}
     <div className="gkm-list-body" ref={listRef} onScroll={event => { scrollPositions.current[filter] = event.currentTarget.scrollTop; }}>
-      {!configured ? <EmptyState action={configure} title={cliConnected ? tx("连接令牌以同步个人收件箱") : tx("连接账号，查看相关请求")}>{cliConnected ? tx("分支请求已使用 glab。添加 GitLab 访问令牌后，可以在这里集中审阅分配给你的请求。") : tx("连接 GitLab 账号，同步所有项目中由你审核、指派给你和你发起的合并请求。")}</EmptyState> : <>
+      {!configured ? <EmptyState action={configure} title={tx("连接账号，查看相关请求")}>{tx("连接 GitLab 账号，同步所有项目中由你审核、指派给你和你发起的合并请求。")}</EmptyState> : <>
         {failure && <Banner tone="error" action={authError && onConfigure ? <button className="gkm-text-button" type="button" onClick={onConfigure}>{tx("更新凭据")}</button> : undefined}>{translateNativeMessage(failure)}{hasCache && <small>{tx("正在显示上次同步的结果。")}</small>}</Banner>}
         {snapshot?.stale && !failure && <Banner>{tx("缓存可能已过期，刷新后确认最新状态。")}</Banner>}
         {snapshot?.persistenceError && <Banner>{tx("已读记录保存失败，下次启动可能再次显示新提醒。")}</Banner>}

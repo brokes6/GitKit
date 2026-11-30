@@ -1,4 +1,13 @@
 {
+  "系统通知发送失败：{0}": "Could not send the system notification: {0}",
+  "有 {0} 个 GitLab 合并请求需要你处理": "{0} GitLab merge requests need your attention",
+  "有 {0} 个 GitLab 合并请求指派给你": "{0} GitLab merge requests assigned to you",
+  "有 GitLab 合并请求待你审阅或指派给你时，会在这里提醒。": "You'll be notified when a GitLab merge request needs your review or is assigned to you.",
+  "有新的 GitLab 合并请求指派给你": "GitLab merge request assigned to you",
+  "GitKit 通知已可用": "GitKit notifications are working",
+  "GitLab 指派检查超时": "The GitLab assignment check timed out.",
+  "无法读取 glab 响应": "Could not read the glab response",
+  "无法更新 glab 连接": "Could not update the glab connection",
   "无法为包含换行符的路径创建忽略规则": "Cannot create an ignore rule for a path containing a newline",
   "只能忽略当前未跟踪的文件，请刷新后重试": "Only untracked files can be ignored. Refresh and try again.",
   "文件没有可忽略的上级目录": "This file has no parent directory to ignore",

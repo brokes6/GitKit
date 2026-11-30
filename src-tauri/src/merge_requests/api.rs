@@ -11,6 +11,7 @@ use std::time::Duration;
 pub struct Config {
     pub url: String,
     pub token: String,
+    pub cli_user: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -491,6 +492,8 @@ struct Context {
     base: Url,
     token: header::HeaderValue,
     client: Client,
+    cli_user: Option<User>,
+    bearer: bool,
 }
 
 impl Context {
@@ -529,7 +532,10 @@ impl Context {
         }
         let mut token =
             header::HeaderValue::from_str(config.token.trim()).map_err(|_| invalid_config())?;
-        if token.is_empty() {
+        if config.cli_user.is_some() && (config.cli_user == Some(0) || base.path() != "/" || !token.is_empty()) {
+            return Err(invalid_config());
+        }
+        if config.cli_user.is_none() && token.is_empty() {
             return Err(ApiError::new("unauthorized", "请先连接 GitLab 账号"));
         }
         token.set_sensitive(true);
@@ -537,7 +543,47 @@ impl Context {
             base,
             token,
             client: client()?,
+            cli_user: None,
+            bearer: config.cli_user.is_some(),
         })
+    }
+
+    async fn connect(config: &Config) -> Result<Self, ApiError> {
+        let mut context = Self::new(config)?;
+        if let Some(expected) = config.cli_user {
+            let credential = crate::glab::credential(&context.base).await.map_err(|message| {
+                let kind = if message == crate::glab::LOGIN_REQUIRED {
+                    "unauthorized"
+                } else if message == "glab 请求超时" {
+                    "timeout"
+                } else {
+                    "network"
+                };
+                ApiError::new(kind, &message)
+            })?;
+            context.verify_credential(expected, credential).await?;
+        }
+        Ok(context)
+    }
+
+    async fn verify_credential(&mut self, expected: u64, credential: header::HeaderValue) -> Result<(), ApiError> {
+        // Pin the credential in this operation and validate its account before
+        // sending any requests based on cached inbox data.
+        self.token = credential;
+        let user = self.user().await?;
+        if user.id != expected {
+            return Err(ApiError::new("unauthorized", "GitLab 账号身份已变化，请重新连接账号"));
+        }
+        self.cli_user = Some(user);
+        Ok(())
+    }
+
+    fn authenticate(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if self.bearer {
+            request.bearer_auth(self.token.to_str().expect("validated ASCII credential"))
+        } else {
+            request.header("PRIVATE-TOKEN", self.token.clone())
+        }
     }
 
     fn endpoint(&self, parts: &[&str], query: &[(&str, String)]) -> Result<Url, ApiError> {
@@ -574,10 +620,9 @@ impl Context {
         parts: &[&str],
         query: &[(&str, String)],
     ) -> Result<reqwest::RequestBuilder, ApiError> {
-        Ok(self.client
+        Ok(self.authenticate(self.client
             .request(method, self.endpoint(parts, query)?)
-            .header("PRIVATE-TOKEN", self.token.clone())
-            .header(header::ACCEPT, "application/json"))
+            .header(header::ACCEPT, "application/json")))
     }
 
     async fn request(
@@ -654,14 +699,12 @@ impl Context {
     }
 
     async fn raw_diff(&self, project: &str, iid: &str) -> Result<Vec<u8>, ApiError> {
-        let mut response = self
-            .client
+        let mut response = self.authenticate(self.client
             .get(self.endpoint(
                 &["projects", project, "merge_requests", iid, "raw_diffs"],
                 &[],
             )?)
-            .header("PRIVATE-TOKEN", self.token.clone())
-            .header(header::ACCEPT, "text/plain")
+            .header(header::ACCEPT, "text/plain"))
             .send()
             .await
             .map_err(network_error)?;
@@ -747,6 +790,9 @@ impl Context {
     }
 
     async fn user(&self) -> Result<User, ApiError> {
+        if let Some(user) = &self.cli_user {
+            return Ok(user.clone());
+        }
         let user: User = decode(self.get(&["user"], &[]).await?)?;
         if user.id == 0 || user.username.is_empty() {
             return Err(invalid_response());
@@ -1075,7 +1121,7 @@ impl RawMergeRequest {
 }
 
 pub async fn list(config: &Config) -> Result<ListResult, ApiError> {
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     let user = context.user().await?;
     list_with_context(&context, user).await
 }
@@ -1083,7 +1129,7 @@ pub async fn list(config: &Config) -> Result<ListResult, ApiError> {
 /// The caller owns credential-epoch invalidation. Only reuse identities that
 /// list() resolved for the same unchanged account, token and instance.
 pub async fn list_resolved(config: &Config, user: &User) -> Result<ListResult, ApiError> {
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     if user.id == 0 || user.username.is_empty() {
         return Err(invalid_config());
     }
@@ -1134,6 +1180,67 @@ async fn list_with_context(context: &Context, user: User) -> Result<ListResult, 
             .then_with(|| b.id.cmp(&a.id))
     });
     Ok(ListResult { user, items })
+}
+
+const PROBE_PAGE_SIZE: usize = 20;
+
+#[derive(Deserialize)]
+struct ProbeRow {
+    id: u64,
+    updated_at: String,
+    #[serde(default)]
+    draft: Option<bool>,
+    #[serde(default)]
+    work_in_progress: Option<bool>,
+}
+
+/// Read only the first, most recently updated page of the assignee and
+/// reviewer queues. GitLab bumps `updated_at` when either participant list
+/// changes, so any new assignment surfaces here. The opaque fingerprint is
+/// only a change detector; the caller confirms with a complete `list` read.
+pub async fn probe(config: &Config, user: &User) -> Result<String, ApiError> {
+    if user.id == 0 {
+        return Err(invalid_config());
+    }
+    let context = Context::connect(config).await?;
+    let mut fingerprint = String::new();
+    for filter in ["assignee_id", "reviewer_id"] {
+        let query = [
+            ("state", "opened".to_string()),
+            ("scope", "all".into()),
+            ("order_by", "updated_at".into()),
+            ("sort", "desc".into()),
+            (filter, user.id.to_string()),
+            ("per_page", PROBE_PAGE_SIZE.to_string()),
+            ("page", "1".into()),
+        ];
+        let (value, headers, _) = context
+            .request(Method::GET, &["merge_requests"], &query, None)
+            .await?;
+        let Value::Array(values) = value else {
+            return Err(invalid_response());
+        };
+        if values.len() > PROBE_PAGE_SIZE {
+            return Err(invalid_response());
+        }
+        let total = headers
+            .get("x-total")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        fingerprint.push_str(&format!("{filter}:{total}:"));
+        for value in values {
+            let row: ProbeRow = decode(value)?;
+            if row.id == 0 {
+                return Err(invalid_response());
+            }
+            let draft = row.draft.or(row.work_in_progress).unwrap_or(false);
+            fingerprint.push_str(&format!("{}@{}@{};", row.id, row.updated_at, u8::from(draft)));
+        }
+        fingerprint.push('|');
+    }
+    Ok(fingerprint)
 }
 
 fn unknown_approvals() -> ApprovalState {
@@ -1460,7 +1567,7 @@ async fn load_detail(
 }
 
 pub async fn detail(config: &Config, project_id: u64, iid: u64) -> Result<Detail, ApiError> {
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     load_detail(&context, project_id, iid, true)
         .await
         .map(|(detail, _, _)| detail)
@@ -1540,7 +1647,7 @@ pub async fn commit_messages(
             "请先加载开放合并请求的有效源提交版本",
         ));
     }
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     let value = context
         .graphql(
             COMMIT_MESSAGES_QUERY,
@@ -1640,7 +1747,7 @@ pub async fn detail_status(
     if known.summary.project_id != project_id || known.summary.iid != iid {
         return Err(invalid_config());
     }
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     let (mut detail, _, _) = load_detail(&context, project_id, iid, false).await?;
     if detail.diff_refs.is_some()
         && detail.diff_refs == known.diff_refs
@@ -1676,7 +1783,7 @@ pub async fn diffs(
     if project_id == 0 || iid == 0 || version_id == 0 {
         return Err(invalid_config());
     }
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     // The service resolved this numeric project from the account's MR list/detail.
     // Fetch the immutable revision directly. Large patches get a longer total
     // transfer deadline; connection timeout and decoded body limits still apply.
@@ -1824,7 +1931,7 @@ pub async fn download_diff(
     {
         return Err(ApiError::new("conflict", "请先加载有效的差异版本后再下载"));
     }
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     let user = context.user().await?;
     let project = context.project(project_id).await?;
     let before = download_revision(
@@ -1958,7 +2065,7 @@ pub async fn discussions(
     if project_id == 0 || iid == 0 {
         return Err(invalid_config());
     }
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     context.project(project_id).await?;
     let mut result = Vec::new();
     let mut seen = HashSet::new();
@@ -2100,7 +2207,7 @@ pub async fn create_diff_comment(
             "评论位置无效，请刷新差异后重新选择代码行",
         ));
     }
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     let user = context.user().await?;
     if user.id != expected_user_id {
         return Err(ApiError::new(
@@ -2281,7 +2388,7 @@ pub async fn merge(
     if !valid_sha(reviewed_sha) {
         return Err(ApiError::new("conflict", "请先加载并审阅有效的源提交版本"));
     }
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     let (detail, user, project) = load_detail(&context, project_id, iid, true).await?;
     validate_review(
         &detail,
@@ -2504,7 +2611,7 @@ pub async fn participant_candidates(
             "成员搜索或页码无效，请缩短搜索内容",
         ));
     }
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     participant_request(&context, mr_id, project_id, iid).await?;
     let project = project_id.to_string();
     let parts = ["projects", project.as_str(), "members", "all"];
@@ -2552,7 +2659,7 @@ pub async fn update_participants(
 ) -> Result<ActionResult, ApiError> {
     let selected = participant_ids(user_ids)?;
     let expected = participant_ids(expected_user_ids)?;
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     let (request, user) = participant_request(&context, mr_id, project_id, iid).await?;
     let assignees = request.assignees.as_deref().ok_or_else(invalid_response)?;
     let reviewers = request.reviewers.as_deref().ok_or_else(invalid_response)?;
@@ -2640,7 +2747,7 @@ pub async fn close(
     project_id: u64,
     iid: u64,
 ) -> Result<ActionResult, ApiError> {
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     let (detail, user, _) = load_detail(&context, project_id, iid, false).await?;
     if !action_identity(&detail, mr_id, project_id, iid) {
         return Err(invalid_response());
@@ -2701,7 +2808,7 @@ pub async fn approve(
     reviewed_version_id: u64,
     reviewed_refs: &DiffRefs,
 ) -> Result<ActionResult, ApiError> {
-    let context = Context::new(config)?;
+    let context = Context::connect(config).await?;
     let (detail, user, _) = load_detail(&context, project_id, iid, true).await?;
     if !action_identity(&detail, mr_id, project_id, iid) {
         return Err(invalid_response());

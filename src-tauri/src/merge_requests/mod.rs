@@ -28,13 +28,25 @@ const MAX_SEEN_ACCOUNTS: usize = 64;
 const CACHE_BUDGET: usize = 64 * 1024 * 1024;
 const SUMMARY_BUDGET: usize = 16 * 1024 * 1024;
 const DETAIL_BUDGET: usize = 40 * 1024 * 1024;
+const REVIEW_EVENT: &str = "gitlab-review-requested";
+/// Assignment probe cadence: focused window, visible but unfocused, hidden/minimized.
+const PROBE_FOCUSED: i64 = 20_000;
+const PROBE_VISIBLE: i64 = 45_000;
+const PROBE_HIDDEN: i64 = 90_000;
+const PROBE_DEADLINE: Duration = Duration::from_secs(30);
+/// How long a foreground in-app notice may stay unacknowledged before the
+/// system notification is used instead.
+const NOTICE_ACK_TIMEOUT: Duration = Duration::from_millis(2_500);
+const MAX_PENDING_NOTICES: usize = 16;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     account_key: String,
     url: String,
-    token: String,
+    user_id: u64,
+    #[serde(default)]
+    reconnect: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -103,14 +115,19 @@ struct Cache {
     details: HashMap<u64, Cached<Detail>>,
     diffs: HashMap<(u64, u64), Cached<DiffVersion>>,
     discussions: HashMap<u64, Cached<Vec<Discussion>>>,
+    /// Last assignment-probe fingerprint confirmed by a complete inbox read.
+    probe: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct SeenEntry {
     initialized: bool,
     viewed: HashSet<u64>,
+    /// Ready MRs where this account is reviewer and/or assignee. A new field
+    /// (not the legacy reviewer-only `review_assignments`) so upgrading only
+    /// builds a baseline instead of announcing every existing assignment.
     #[serde(default)]
-    review_assignments: Option<HashSet<u64>>,
+    attention_assignments: Option<HashSet<u64>>,
     used_at: i64,
 }
 
@@ -144,6 +161,20 @@ struct Inner {
     write_generation: u64,
     data_revision: u64,
     last_emitted: Option<UiStamp>,
+    presence: Presence,
+    next_probe: i64,
+    probe_failures: u32,
+    probe_retry_after: i64,
+    notifications_enabled: bool,
+    notice_seq: u64,
+    pending_notices: HashMap<u64, ReviewNotice>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Presence {
+    Hidden,
+    Visible,
+    Focused,
 }
 
 #[derive(Clone, PartialEq)]
@@ -168,6 +199,7 @@ struct Service {
     download_gate: AsyncMutex<()>,
     discussion_gate: AsyncMutex<()>,
     mutation_gate: AsyncMutex<()>,
+    probe_gate: AsyncMutex<()>,
 }
 
 #[derive(Clone)]
@@ -239,18 +271,34 @@ fn reconcile_seen(entry: &mut SeenEntry, current: &HashSet<u64>, at: i64) -> boo
     !initialized || before != entry.viewed
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReviewNotice {
     epoch: u64,
+    notice_id: u64,
+    expires_at: i64,
     mr_id: u64,
     count: usize,
+    /// "reviewer", "assignee", or "mixed" when several requests differ.
+    role: &'static str,
     title: String,
     description: String,
 }
 
+fn attention_role(item: &Summary) -> Option<&'static str> {
+    let has = |name: &str| item.roles.iter().any(|role| role == name);
+    if has("reviewer") {
+        Some("reviewer")
+    } else if has("assignee") {
+        Some("assignee")
+    } else {
+        None
+    }
+}
+
 /// Compare only complete, successful inbox reads. An absent baseline (also
-/// used by older seen files) is different from a known empty reviewer queue.
+/// used by older seen files) is different from a known empty queue. One MR
+/// where the account is both reviewer and assignee counts once.
 fn reconcile_reviews(
     entry: &mut SeenEntry,
     items: &[Summary],
@@ -260,25 +308,37 @@ fn reconcile_reviews(
 ) -> (bool, Option<ReviewNotice>) {
     let pending = items.iter().filter(|item| {
         item.state == "opened" && !item.draft && item.author.id != user_id
-            && item.roles.iter().any(|role| role == "reviewer")
+            && attention_role(item).is_some()
     });
     let current: HashSet<_> = pending.clone().map(|item| item.id).collect();
-    if entry.review_assignments.as_ref() == Some(&current) {
+    if entry.attention_assignments.as_ref() == Some(&current) {
         return (false, None);
     }
-    let previous = entry.review_assignments.replace(current);
+    let previous = entry.attention_assignments.replace(current);
     let notice = previous.and_then(|known| {
-        let mut added = pending.filter(|item| !known.contains(&item.id));
-        let first = added.next()?;
-        let count = 1 + added.count();
-        let title = match (english, count) {
-            (true, 1) => "GitLab review requested".into(),
-            (true, _) => format!("{count} GitLab merge requests need your review"),
-            (false, 1) => "有新的 GitLab 合并请求待你审阅".into(),
-            (false, _) => format!("有 {count} 个 GitLab 合并请求待你审阅"),
+        let added: Vec<_> = pending.filter(|item| !known.contains(&item.id)).collect();
+        let first = *added.first()?;
+        let count = added.len();
+        let first_role = attention_role(first).unwrap_or("reviewer");
+        let role = if added.iter().all(|item| attention_role(item) == Some(first_role)) {
+            first_role
+        } else {
+            "mixed"
+        };
+        let title = match (english, count, role) {
+            (true, 1, "assignee") => "GitLab merge request assigned to you".into(),
+            (true, 1, _) => "GitLab review requested".into(),
+            (true, _, "reviewer") => format!("{count} GitLab merge requests need your review"),
+            (true, _, "assignee") => format!("{count} GitLab merge requests assigned to you"),
+            (true, _, _) => format!("{count} GitLab merge requests need your attention"),
+            (false, 1, "assignee") => "有新的 GitLab 合并请求指派给你".into(),
+            (false, 1, _) => "有新的 GitLab 合并请求待你审阅".into(),
+            (false, _, "reviewer") => format!("有 {count} 个 GitLab 合并请求待你审阅"),
+            (false, _, "assignee") => format!("有 {count} 个 GitLab 合并请求指派给你"),
+            (false, _, _) => format!("有 {count} 个 GitLab 合并请求需要你处理"),
         };
         Some(ReviewNotice {
-            epoch, mr_id: first.id, count, title,
+            epoch, notice_id: 0, expires_at: 0, mr_id: first.id, count, role, title,
             description: format!("{} !{} · {}", first.project_path_with_namespace, first.iid, first.title)
                 .chars().take(240).collect(),
         })
@@ -286,11 +346,58 @@ fn reconcile_reviews(
     (true, notice)
 }
 
-fn notify_review(app: &tauri::AppHandle, notice: ReviewNotice) {
-    if foreground(app) && app.emit_to("main", "gitlab-review-requested", &notice).is_ok() {
+fn system_notification(app: &tauri::AppHandle, title: &str, body: &str) -> Result<(), ApiError> {
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| error("notification", &format!("系统通知发送失败：{e}")))
+}
+
+/// Deliver an already-reconciled notice. The baseline has advanced before
+/// this point, so a disabled switch simply drops it. A focused window gets an
+/// in-app event that must be acknowledged; otherwise the system notifies.
+fn notify_review(app: &tauri::AppHandle, service: &Arc<Service>, mut notice: ReviewNotice) {
+    let focused = presence(app) == Presence::Focused;
+    {
+        let mut inner = service.lock();
+        if !inner.notifications_enabled || inner.epoch != notice.epoch {
+            return;
+        }
+        inner.notice_seq += 1;
+        notice.notice_id = inner.notice_seq;
+        notice.expires_at = now().saturating_add(NOTICE_ACK_TIMEOUT.as_millis() as i64);
+        if focused {
+            while inner.pending_notices.len() >= MAX_PENDING_NOTICES {
+                let oldest = inner.pending_notices.keys().min().copied();
+                if let Some(id) = oldest {
+                    inner.pending_notices.remove(&id);
+                }
+            }
+            inner.pending_notices.insert(notice.notice_id, notice.clone());
+        }
+    }
+    if focused && app.emit_to("main", REVIEW_EVENT, &notice).is_ok() {
+        let app = app.clone();
+        let service = service.clone();
+        let notice_id = notice.notice_id;
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(NOTICE_ACK_TIMEOUT).await;
+            let unacknowledged = {
+                let mut inner = service.lock();
+                inner.pending_notices.remove(&notice_id).filter(|notice| {
+                    inner.notifications_enabled && inner.epoch == notice.epoch
+                })
+            };
+            if let Some(notice) = unacknowledged {
+                let _ = system_notification(&app, &notice.title, &notice.description);
+            }
+        });
         return;
     }
-    let _ = app.notification().builder().title(notice.title).body(notice.description).show();
+    service.lock().pending_notices.remove(&notice.notice_id);
+    let _ = system_notification(app, &notice.title, &notice.description);
 }
 
 fn interval(foreground: bool, list: bool, detail: bool, ci_running: bool) -> i64 {
@@ -459,6 +566,7 @@ fn cache_bytes(cache: &Cache) -> usize {
     std::mem::size_of::<Cache>()
         + cache.fingerprint.len()
         + cache.seen_key.as_ref().map_or(0, String::len)
+        + cache.probe.as_ref().map_or(0, String::len)
         + cache.user.as_ref().map_or(0, user_bytes)
         + cache.items.iter().map(summary_bytes).sum::<usize>()
         + cache
@@ -635,6 +743,19 @@ impl Inner {
             config: active.config.clone(),
         })
     }
+    fn acknowledge_notice(&mut self, epoch: u64, notice_id: u64) -> bool {
+        self.epoch == epoch
+            && self
+                .pending_notices
+                .get(&notice_id)
+                .is_some_and(|notice| notice.epoch == epoch)
+            && self.pending_notices.remove(&notice_id).is_some()
+    }
+    fn probe_ready(&self) -> bool {
+        self.list_running.is_none()
+            && self.active.as_ref().is_some_and(|active| active.identity_verified)
+            && self.cache().is_some_and(|cache| cache.user.is_some() && cache.checked_at.is_some())
+    }
     fn accepts(&self, context: &Context) -> bool {
         self.epoch == context.epoch
             && self.write_generation == context.generation
@@ -701,6 +822,10 @@ impl Inner {
         self.next_list = self.retry_after;
         self.next_detail = self.retry_after.max(self.detail_retry_after);
         if let Some(cache) = self.caches.get_mut(&context.key) {
+            if failure.kind == "unauthorized" && context.config.cli_user.is_some() {
+                let fingerprint = std::mem::take(&mut cache.fingerprint);
+                *cache = Cache { fingerprint, ..Cache::default() };
+            }
             cache.error = Some(failure);
             cache.stale = true;
         }
@@ -743,7 +868,7 @@ impl Inner {
                 .iter()
                 .map(|(key, entry)| {
                     key.len() + std::mem::size_of::<SeenEntry>()
-                        + (entry.viewed.len() + entry.review_assignments.as_ref().map_or(0, HashSet::len)) * 16
+                        + (entry.viewed.len() + entry.attention_assignments.as_ref().map_or(0, HashSet::len)) * 16
                 })
                 .sum::<usize>()
     }
@@ -865,12 +990,24 @@ impl Service {
     }
 }
 
-fn foreground(app: &tauri::AppHandle) -> bool {
-    app.get_webview_window("main").is_some_and(|window| {
-        window.is_focused().unwrap_or(false)
-            && window.is_visible().unwrap_or(false)
-            && !window.is_minimized().unwrap_or(true)
+fn presence(app: &tauri::AppHandle) -> Presence {
+    app.get_webview_window("main").map_or(Presence::Hidden, |window| {
+        if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+            Presence::Hidden
+        } else if window.is_focused().unwrap_or(false) {
+            Presence::Focused
+        } else {
+            Presence::Visible
+        }
     })
+}
+
+fn probe_interval(presence: Presence) -> i64 {
+    match presence {
+        Presence::Focused => PROBE_FOCUSED,
+        Presence::Visible => PROBE_VISIBLE,
+        Presence::Hidden => PROBE_HIDDEN,
+    }
 }
 
 pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -883,6 +1020,7 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (SeenStore::default(), None),
         Err(e) => (SeenStore::default(), Some(e.to_string())),
     };
+    let initial = presence(app);
     let service = Arc::new(Service {
         inner: Mutex::new(Inner {
             epoch: 0,
@@ -896,7 +1034,7 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 online: true,
                 ..Visibility::default()
             },
-            foreground: foreground(app),
+            foreground: initial == Presence::Focused,
             sleeping: false,
             resume_after: 0,
             retry_after: 0,
@@ -911,6 +1049,14 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             write_generation: 0,
             data_revision: 0,
             last_emitted: None,
+            presence: initial,
+            next_probe: now(),
+            probe_failures: 0,
+            probe_retry_after: 0,
+            // The renderer applies its persisted preference before alerts may be sent.
+            notifications_enabled: false,
+            notice_seq: 0,
+            pending_notices: HashMap::new(),
         }),
         changed: Notify::new(),
         list_gate: AsyncMutex::new(()),
@@ -919,6 +1065,7 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         download_gate: AsyncMutex::new(()),
         discussion_gate: AsyncMutex::new(()),
         mutation_gate: AsyncMutex::new(()),
+        probe_gate: AsyncMutex::new(()),
     });
     app.manage(MrState(service.clone()));
     if let Some(window) = app.get_webview_window("main") {
@@ -942,6 +1089,8 @@ pub fn power_changed(app: &tauri::AppHandle, sleeping: bool) {
         inner.resume_after = now().saturating_add(COOLDOWN);
         inner.next_list = inner.resume_after;
         inner.next_detail = inner.resume_after;
+        // Waking checks assignments as soon as the grace period ends.
+        inner.next_probe = inner.resume_after;
         drop(inner);
         state.0.changed.notify_one();
     }
@@ -950,38 +1099,61 @@ pub fn power_changed(app: &tauri::AppHandle, sleeping: bool) {
 async fn scheduler(app: tauri::AppHandle, service: Arc<Service>) {
     loop {
         let notified = service.changed.notified();
-        let foreground = foreground(&app);
+        let presence = presence(&app);
+        let foreground = presence == Presence::Focused;
         let plan = {
             let mut inner = service.lock();
             if inner.foreground != foreground {
                 inner.foreground = foreground;
                 inner.replan(foreground);
             }
+            if inner.presence != presence {
+                let restored = presence > inner.presence;
+                inner.presence = presence;
+                inner.next_probe = if restored {
+                    // Returning to the window checks right away (subject to backoff).
+                    now()
+                } else {
+                    inner.next_probe.min(now().saturating_add(probe_interval(presence)))
+                };
+            }
             if inner.active.is_none() || inner.stopped || inner.sleeping || !inner.visibility.online
             {
                 None
             } else {
-                let next = if inner.visibility.detail_id.is_some() {
+                let probe_ready = inner.probe_ready();
+                let probe_at = if probe_ready {
+                    inner.next_probe.max(inner.probe_retry_after)
+                } else {
+                    i64::MAX
+                };
+                let mut next = if inner.visibility.detail_id.is_some() {
                     inner.next_list.min(inner.next_detail)
                 } else {
                     inner.next_list
                 };
+                next = next.min(probe_at);
+                let at = now();
                 Some((
                     next.max(inner.resume_after).max(inner.retry_after),
                     inner.epoch,
-                    inner.next_list <= now(),
+                    inner.next_list <= at,
                     inner
                         .visibility
                         .detail_id
-                        .filter(|_| inner.next_detail <= now()),
+                        .filter(|_| inner.next_detail <= at),
+                    probe_at <= at,
                 ))
             }
         };
         match plan {
             None => notified.await,
-            Some((due, epoch, list_due, detail_id)) if due <= now() => {
+            Some((due, epoch, list_due, detail_id, probe_due)) if due <= now() => {
                 if list_due {
                     let _ = refresh_list(&app, &service, epoch, false, false).await;
+                } else if probe_due {
+                    // A due complete read already answers what the probe would detect.
+                    let _ = probe_inbox(&app, &service, epoch).await;
                 }
                 if let Some(mr_id) = detail_id {
                     let _ = load_detail(&app, &service, mr_id, epoch, true, false).await;
@@ -989,15 +1161,19 @@ async fn scheduler(app: tauri::AppHandle, service: Arc<Service>) {
                 // A skipped/cached request or an uninitialized account cannot spin the scheduler.
                 let mut inner = service.lock();
                 if inner.epoch == epoch {
-                    if list_due && inner.next_list <= now() {
-                        inner.next_list = now().saturating_add(COOLDOWN);
+                    let at = now();
+                    if list_due && inner.next_list <= at {
+                        inner.next_list = at.saturating_add(COOLDOWN);
                     }
-                    if detail_id.is_some() && inner.next_detail <= now() {
-                        inner.next_detail = now().saturating_add(COOLDOWN);
+                    if detail_id.is_some() && inner.next_detail <= at {
+                        inner.next_detail = at.saturating_add(COOLDOWN);
+                    }
+                    if probe_due && inner.next_probe <= at {
+                        inner.next_probe = at.saturating_add(COOLDOWN.min(probe_interval(inner.presence)));
                     }
                 }
             }
-            Some((due, _, _, _)) => {
+            Some((due, ..)) => {
                 let _ = tokio::time::timeout(
                     Duration::from_millis((due - now()).max(1) as u64),
                     notified,
@@ -1006,6 +1182,87 @@ async fn scheduler(app: tauri::AppHandle, service: Arc<Service>) {
             }
         }
     }
+}
+
+/// Lightweight assignment check between complete inbox reads. It never
+/// touches the persisted baseline itself: a changed fingerprint only triggers
+/// a forced complete read, and is committed once that read succeeds.
+async fn probe_inbox(
+    app: &tauri::AppHandle,
+    service: &Arc<Service>,
+    epoch: u64,
+) -> Result<(), ApiError> {
+    let Ok(_gate) = service.probe_gate.try_lock() else {
+        return Ok(());
+    };
+    let (context, user) = {
+        let inner = service.lock();
+        let context = inner.context(epoch, false)?;
+        if !inner.probe_ready() || inner.probe_retry_after > now() {
+            return Ok(());
+        }
+        let user = inner
+            .cache()
+            .and_then(|cache| cache.user.clone())
+            .expect("probe_ready checked user");
+        (context, user)
+    };
+    let result = tokio::time::timeout(PROBE_DEADLINE, api::probe(&context.config, &user))
+        .await
+        .unwrap_or_else(|_| Err(error("timeout", "GitLab 指派检查超时")));
+    let changed = {
+        let mut inner = service.lock();
+        if !inner.accepts(&context) {
+            return Err(error("stale", "合并请求状态或 GitLab 账号已变化，请刷新"));
+        }
+        let at = now();
+        match result {
+            Ok(fingerprint) => {
+                inner.probe_failures = 0;
+                inner.probe_retry_after = 0;
+                inner.next_probe = at.saturating_add(probe_interval(inner.presence));
+                let Some(cache) = inner.caches.get_mut(&context.key) else {
+                    return Ok(());
+                };
+                match &cache.probe {
+                    // First probe for this account only records a baseline.
+                    None => {
+                        cache.probe = Some(fingerprint);
+                        None
+                    }
+                    Some(known) if *known == fingerprint => None,
+                    Some(_) => Some(fingerprint),
+                }
+            }
+            Err(failure) => {
+                // Independent backoff: probe failures never delay complete reads,
+                // but an authentication failure lets the complete read confirm
+                // and stop the account through the normal path.
+                inner.probe_failures = inner.probe_failures.saturating_add(1);
+                inner.probe_retry_after = inner
+                    .probe_retry_after
+                    .max(at.saturating_add(backoff(inner.probe_failures, failure.retry_after)));
+                inner.next_probe = inner.probe_retry_after;
+                if matches!(failure.kind.as_str(), "unauthorized" | "forbidden") {
+                    inner.next_list = inner.next_list.min(at);
+                }
+                drop(inner);
+                service.changed.notify_one();
+                return Err(failure);
+            }
+        }
+    };
+    let Some(fingerprint) = changed else {
+        return Ok(());
+    };
+    refresh_list(app, service, epoch, true, false).await?;
+    let mut inner = service.lock();
+    if inner.accepts(&context) {
+        if let Some(cache) = inner.caches.get_mut(&context.key) {
+            cache.probe = Some(fingerprint);
+        }
+    }
+    Ok(())
 }
 
 async fn refresh_list(
@@ -1115,7 +1372,7 @@ async fn refresh_list(
     service.changed.notify_one();
     if let Some(notice) = notice {
         if service.lock().accepts(&context) {
-            notify_review(app, notice);
+            notify_review(app, service, notice);
         }
     }
     failure.map_or(Ok(snapshot), Err)
@@ -1292,11 +1549,13 @@ pub fn mr_configure(
     state: tauri::State<'_, MrState>,
     config: Option<Config>,
 ) -> Result<Snapshot, ApiError> {
+    let reconnect = config.as_ref().is_some_and(|config| config.reconnect);
     let active = match config {
         Some(config) => {
             let api_config = api::Config {
                 url: config.url,
-                token: config.token,
+                token: String::new(),
+                cli_user: Some(config.user_id),
             };
             let canonical = match api::validate_config(&api_config) {
                 Ok(canonical) => canonical,
@@ -1313,9 +1572,9 @@ pub fn mr_configure(
                     return Err(failure);
                 }
             };
-            let key = context_key(&config.account_key, &canonical);
+            let key = context_key(&format!("{}:{}", config.account_key, config.user_id), &canonical);
             let instance = canonical;
-            let fingerprint = digest(&api_config.token);
+            let fingerprint = digest(&config.user_id.to_string());
             Some(Active {
                 config: api_config,
                 account_key: config.account_key,
@@ -1335,7 +1594,16 @@ pub fn mr_configure(
         (None, None) => true,
         _ => false,
     };
-    if same {
+    let recovering = reconnect && active.as_ref()
+        .and_then(|active| inner.caches.get(&active.key))
+        .and_then(|cache| cache.error.as_ref())
+        .is_some_and(|failure| failure.kind == "unauthorized");
+    if recovering {
+        if let Some(active) = &active {
+            inner.account_stops.remove(&account_stop_key(active));
+        }
+    }
+    if same && !recovering {
         if let (Some(old), Some(mut active)) = (&inner.active, active) {
             active.identity_verified = old.identity_verified;
             inner.active = Some(active);
@@ -1353,6 +1621,11 @@ pub fn mr_configure(
     inner.detail_failures = 0;
     inner.detail_retry_after = 0;
     inner.stopped = false;
+    // Probe backoff and unacknowledged notices never cross accounts.
+    inner.probe_failures = 0;
+    inner.probe_retry_after = 0;
+    inner.next_probe = now();
+    inner.pending_notices.clear();
     if let Some(active) = inner.active.clone() {
         let cache = inner.caches.entry(active.key.clone()).or_default();
         // A replacement token must prove its provider identity before showing old data.
@@ -1421,6 +1694,7 @@ pub fn mr_visibility(
     inner.visibility = visibility;
     if wake {
         inner.resume_after = now().saturating_add(COOLDOWN);
+        inner.next_probe = inner.resume_after;
     }
     inner.replan(opened || wake);
     inner.publish(&app);
@@ -1428,6 +1702,39 @@ pub fn mr_visibility(
     drop(inner);
     state.0.changed.notify_one();
     snapshot
+}
+
+/// Global switch for review/assignment notices. Disabling never pauses the
+/// baseline: complete reads keep advancing it so re-enabling does not replay
+/// assignments that arrived while notifications were off.
+#[tauri::command]
+pub fn mr_set_notifications(state: tauri::State<'_, MrState>, enabled: bool) -> bool {
+    let mut inner = state.0.lock();
+    inner.notifications_enabled = enabled;
+    if !enabled {
+        inner.pending_notices.clear();
+    }
+    enabled
+}
+
+/// Send a system notification directly so users can verify OS permission and
+/// delivery; it bypasses the switch and never touches any account baseline.
+#[tauri::command]
+pub fn mr_test_notification(app: tauri::AppHandle, english: bool) -> Result<(), ApiError> {
+    let (title, body) = if english {
+        ("GitKit notifications are working", "You'll be notified when a GitLab merge request needs your review or is assigned to you.")
+    } else {
+        ("GitKit 通知已可用", "有 GitLab 合并请求待你审阅或指派给你时，会在这里提醒。")
+    };
+    system_notification(&app, title, body)
+}
+
+/// Confirm the frontend displayed an in-app `gitlab-review-requested` notice.
+/// Returns false when the notice is unknown, already fell back to a system
+/// notification, or belongs to another account epoch.
+#[tauri::command]
+pub fn mr_ack_notification(state: tauri::State<'_, MrState>, epoch: u64, notice_id: u64) -> bool {
+    state.0.lock().acknowledge_notice(epoch, notice_id)
 }
 
 #[tauri::command]
@@ -2366,6 +2673,7 @@ mod tests {
         let config = api::Config {
             url: "https://gitlab.example".into(),
             token: "fixture-only".into(),
+            cli_user: None,
         };
         let key = context_key("gitlab", "https://gitlab.example");
         let active = Active {
@@ -2405,6 +2713,13 @@ mod tests {
             write_generation: 2,
             data_revision: 0,
             last_emitted: None,
+            presence: Presence::Focused,
+            next_probe: 0,
+            probe_failures: 0,
+            probe_retry_after: 0,
+            notifications_enabled: true,
+            notice_seq: 0,
+            pending_notices: HashMap::new(),
         }
     }
 
@@ -2471,7 +2786,7 @@ mod tests {
     #[test]
     fn account_config_needs_no_repository_or_remote() {
         let config: Config = serde_json::from_value(serde_json::json!({
-            "accountKey": "gitlab", "url": "https://gitlab.example", "token": "fixture"
+            "accountKey": "gitlab", "url": "https://gitlab.example", "userId": 1
         }))
         .unwrap();
         assert_eq!(config.account_key, "gitlab");
@@ -2489,22 +2804,22 @@ mod tests {
         let mut draft = row(42, 8);
         draft.roles = vec!["reviewer".into()];
         draft.draft = true;
-        let mut assignee = row(43, 8);
-        assignee.roles = vec!["assignee".into()];
+        let mut author_only = row(43, 8);
+        author_only.roles = vec!["author".into()];
         let mut own = row(44, 8);
         own.roles = vec!["reviewer".into()];
         own.author.id = 100;
-        let mut items = vec![baseline, draft, assignee, own];
+        let mut items = vec![baseline, draft, author_only, own];
         let mut entry = SeenEntry::default();
         let (changed, first) = reconcile_reviews(&mut entry, &items, 100, 1, false);
         assert!(changed && first.is_none());
-        assert_eq!(entry.review_assignments, Some(HashSet::from([41])));
+        assert_eq!(entry.attention_assignments, Some(HashSet::from([41])));
 
         items[1].draft = false;
         items[2].roles.push("reviewer".into());
         let (_, added) = reconcile_reviews(&mut entry, &items, 100, 1, false);
         let notice = added.unwrap();
-        assert_eq!((notice.mr_id, notice.count), (42, 2));
+        assert_eq!((notice.mr_id, notice.count, notice.role), (42, 2, "reviewer"));
         assert!(notice.description.contains("team/project !42"));
         let data = serde_json::to_string(&entry).unwrap();
         let mut restored = serde_json::from_str(&data).unwrap();
@@ -2514,6 +2829,88 @@ mod tests {
         assert!(matches!(reconcile_reviews(&mut restored, &items, 100, 2, true), (true, None)));
         items[1].roles.push("reviewer".into());
         assert_eq!(reconcile_reviews(&mut restored, &items, 100, 2, true).1.unwrap().count, 1);
+    }
+
+    #[test]
+    fn assignee_and_reviewer_roles_notify_once_per_merge_request() {
+        let mut entry = SeenEntry::default();
+        assert!(reconcile_reviews(&mut entry, &[], 100, 1, true).1.is_none());
+        let mut both = row(51, 8);
+        both.roles = vec!["assignee".into(), "reviewer".into()];
+        let notice = reconcile_reviews(&mut entry, &[both.clone()], 100, 1, true).1.unwrap();
+        assert_eq!((notice.count, notice.role), (1, "reviewer"));
+        // Gaining or losing the second role on the same MR is not a new request.
+        both.roles = vec!["assignee".into()];
+        assert!(reconcile_reviews(&mut entry, &[both.clone()], 100, 1, true).1.is_none());
+        let mut assigned = row(52, 8);
+        assigned.roles = vec!["assignee".into()];
+        let notice = reconcile_reviews(&mut entry, &[both.clone(), assigned.clone()], 100, 1, true).1.unwrap();
+        assert_eq!((notice.mr_id, notice.role), (52, "assignee"));
+        assert_eq!(notice.title, "GitLab merge request assigned to you");
+        let mut reviewer = row(53, 8);
+        reviewer.roles = vec!["reviewer".into()];
+        let mut assigned_again = row(54, 8);
+        assigned_again.roles = vec!["assignee".into()];
+        let notice = reconcile_reviews(&mut entry, &[both, assigned, reviewer, assigned_again], 100, 1, false)
+            .1
+            .unwrap();
+        assert_eq!((notice.count, notice.role), (2, "mixed"));
+        let json = serde_json::to_value(&notice).unwrap();
+        assert!(json.get("noticeId").is_some() && json.get("mrId").is_some());
+    }
+
+    #[test]
+    fn legacy_reviewer_baseline_only_rebuilds_without_announcing_existing_assignments() {
+        let legacy: SeenEntry = serde_json::from_value(serde_json::json!({
+            "initialized": true, "viewed": [], "review_assignments": [61], "used_at": 0
+        }))
+        .unwrap();
+        let mut entry = legacy;
+        let mut reviewer = row(61, 8);
+        reviewer.roles = vec!["reviewer".into()];
+        let mut assignee = row(62, 8);
+        assignee.roles = vec!["assignee".into()];
+        let (changed, notice) = reconcile_reviews(&mut entry, &[reviewer, assignee], 100, 1, false);
+        assert!(changed && notice.is_none());
+        assert_eq!(entry.attention_assignments, Some(HashSet::from([61, 62])));
+    }
+
+    #[test]
+    fn acknowledgement_is_bound_to_epoch_and_switch_clears_pending_notices() {
+        let mut inner = fixture();
+        let notice = ReviewNotice {
+            epoch: 4, notice_id: 7, expires_at: 0, mr_id: 1, count: 1, role: "reviewer",
+            title: String::new(), description: String::new(),
+        };
+        inner.pending_notices.insert(7, notice.clone());
+        // A wrong epoch never consumes another account's notice.
+        assert!(!inner.acknowledge_notice(5, 7));
+        assert!(!inner.acknowledge_notice(4, 8));
+        assert!(inner.acknowledge_notice(4, 7));
+        assert!(!inner.acknowledge_notice(4, 7));
+        // A notice left over from a previous account is not acknowledgeable after switching.
+        inner.pending_notices.insert(7, notice);
+        inner.epoch = 5;
+        assert!(!inner.acknowledge_notice(5, 7));
+    }
+
+    #[test]
+    fn probe_waits_for_a_verified_complete_read_and_never_runs_during_one() {
+        let mut inner = fixture();
+        assert!(!inner.probe_ready());
+        let key = inner.active.as_ref().unwrap().key.clone();
+        let cache = inner.caches.get_mut(&key).unwrap();
+        cache.user = Some(User { id: 100, ..row(1, 1).author });
+        cache.checked_at = Some(1);
+        assert!(!inner.probe_ready());
+        inner.active.as_mut().unwrap().identity_verified = true;
+        assert!(inner.probe_ready());
+        inner.list_running = Some(inner.epoch);
+        assert!(!inner.probe_ready());
+        assert!(probe_interval(Presence::Focused) < probe_interval(Presence::Visible));
+        assert!(probe_interval(Presence::Visible) < probe_interval(Presence::Hidden));
+        assert!((15_000..=20_000).contains(&PROBE_FOCUSED));
+        assert!((30_000..=60_000).contains(&PROBE_VISIBLE));
     }
 
     #[test]
@@ -2575,7 +2972,7 @@ mod tests {
             SeenEntry {
                 initialized: true,
                 viewed: HashSet::from([101]),
-                review_assignments: None,
+                attention_assignments: None,
                 used_at: 0,
             },
         );
@@ -2872,6 +3269,7 @@ mod tests {
             config: api::Config {
                 url: "https://gitlab.example".into(),
                 token: "private".into(),
+                cli_user: None,
             },
             account_key: "gitlab".into(),
             key,

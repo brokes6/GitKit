@@ -50,8 +50,6 @@ pub struct Account {
 #[serde(rename_all = "camelCase")]
 pub struct Credentials {
     github: Vec<Account>,
-    gitlab_host: String,
-    gitlab_token: String,
     preferences: std::collections::HashMap<String, String>,
 }
 impl Credentials {
@@ -88,10 +86,6 @@ impl Credentials {
             .find(|a| Some(&a.id) == preferred)
             .or_else(|| candidates.first())
             .map(|a| a.token.clone())
-            .or_else(|| {
-                (host == self.gitlab_host && !self.gitlab_token.is_empty())
-                    .then(|| self.gitlab_token.clone())
-            })
     }
 }
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -716,7 +710,7 @@ mod tests {
     #[test]
     fn completed_results_survive_restart_and_sleep_without_duplicate_checks_or_credentials() {
         let mut inner = test_inner();
-        inner.credentials.gitlab_token = "never-persist-this-secret".into();
+        inner.credentials.github.push(Account { id: "fixture".into(), host: String::new(), token: "never-persist-this-secret".into() });
         let rows = vec![Row {
             id: "one".into(),
             name: "One".into(),

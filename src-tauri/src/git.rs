@@ -102,15 +102,21 @@ fn git_auth_command(repo: &str, args: &[&str], token: Option<&str>) -> Command {
     cmd.arg("-C").arg(repo);
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.env("PATH", augmented_path());
+    configure_git_auth(&mut cmd, token);
+    cmd.args(args);
+    cmd
+}
+
+fn configure_git_auth(cmd: &mut Command, token: Option<&str>) {
     if let Some(tok) = token.filter(|s| !s.trim().is_empty()) {
         cmd.env("GITKIT_GL_TOKEN", tok.trim());
         // Clear inherited helpers, then supply ours (reads the token from env).
         cmd.arg("-c").arg("credential.helper=");
         cmd.arg("-c")
             .arg("credential.helper=!f() { echo username=oauth2; echo \"password=$GITKIT_GL_TOKEN\"; }; f");
+    } else {
+        crate::glab::configure_git_helper(cmd);
     }
-    cmd.args(args);
-    cmd
 }
 
 fn run_git_auth(repo: &str, args: &[&str], token: Option<&str>) -> Result<String, String> {
@@ -2222,12 +2228,7 @@ pub(crate) async fn check_updates(
         cmd.env("GIT_TERMINAL_PROMPT", "0");
         cmd.env("PATH", augmented_path());
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15");
-        if let Some(tok) = token.as_deref().filter(|s| !s.trim().is_empty()) {
-            cmd.env("GITKIT_GL_TOKEN", tok.trim());
-            cmd.arg("-c").arg("credential.helper=");
-            cmd.arg("-c")
-                .arg("credential.helper=!f() { echo username=oauth2; echo \"password=$GITKIT_GL_TOKEN\"; }; f");
-        }
+        configure_git_auth(&mut cmd, token.as_deref());
         cmd.args([
                 "-c",
                 "http.lowSpeedLimit=1000",
@@ -3603,46 +3604,41 @@ pub async fn github_create_repo(
     }
 }
 
-/// Create an empty project in the token owner's personal GitLab namespace.
+/// Create an empty project in the CLI account's personal GitLab namespace.
 #[tauri::command]
 pub async fn gitlab_create_repo(
     instance_url: String,
-    token: String,
     name: String,
     private: bool,
     description: String,
 ) -> Result<CreatedRepo, String> {
+    if name.trim().is_empty() { return Err("仓库名称不能为空".into()); }
+    let base = crate::glab::cli_endpoint(&instance_url)?;
+    let credential = crate::glab::credential(&base).await?;
+    gitlab_create_project(&base, &credential, &name, private, &description).await
+}
+
+async fn gitlab_create_project(
+    base: &reqwest::Url, credential: &reqwest::header::HeaderValue,
+    name: &str, private: bool, description: &str,
+) -> Result<CreatedRepo, String> {
     let name = name.trim();
-    if name.is_empty() { return Err("仓库名称不能为空".into()); }
-    if token.trim().is_empty() { return Err("请先配置访问令牌".into()); }
-    let base = instance_url.trim().trim_end_matches('/');
-    let base = if base.is_empty() { "https://gitlab.com" } else { base };
-    let parsed = reqwest::Url::parse(base).map_err(|_| "请填写有效的 GitLab 实例地址")?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none()
-        || !parsed.username().is_empty() || parsed.password().is_some()
-        || parsed.query().is_some() || parsed.fragment().is_some()
-    {
-        return Err("请填写有效的 GitLab 实例地址".into());
-    }
-    let client = crate::network::client_builder().timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build().map_err(|e| e.to_string())?;
-    let response = client.post(format!("{base}/api/v4/projects"))
-        .header("PRIVATE-TOKEN", token.trim())
-        .header("User-Agent", "GitKit")
-        .json(&serde_json::json!({
-            "name": name, "path": name, "description": description.trim(),
-            "visibility": if private { "private" } else { "public" },
-            "initialize_with_readme": false,
-        }))
-        .send().await.map_err(|e| format!("请求失败：{e}"))?;
+    let response = crate::glab::request(base, "projects", Some(serde_json::json!({
+        "name": name, "path": name, "description": description.trim(),
+        "visibility": if private { "private" } else { "public" },
+        "initialize_with_readme": false,
+    })), credential).await?;
     let status = response.status();
-    let value: serde_json::Value = response.json().await.map_err(|e| format!("无法读取 GitLab 响应：{e}"))?;
+    if status.is_redirection() {
+        return Err("GitLab 地址发生重定向，请更新实例或仓库地址后重试".into());
+    }
+    let value: serde_json::Value = response.json().await.map_err(|_| "无法读取 glab 响应")?;
     if !status.is_success() {
         let detail = value.get("message").or_else(|| value.get("error"))
-            .map(|message| message.as_str().map(str::to_string).unwrap_or_else(|| message.to_string()))
+            .map(|message| message.as_str().map(str::to_owned).unwrap_or_else(|| message.to_string()))
             .unwrap_or_else(|| format!("HTTP {status}"));
-        return Err(format!("GitLab：{detail}"));
+        let sensitive = credential.to_str().map_err(|_| "无法读取 glab 响应")?;
+        return Err(format!("GitLab：{}", detail.replace(sensitive, "••••")));
     }
     let clone_url = value.get("http_url_to_repo").and_then(|v| v.as_str()).unwrap_or("");
     let html_url = value.get("web_url").and_then(|v| v.as_str()).unwrap_or("");
@@ -3814,13 +3810,7 @@ pub async fn git_clone(
         let mut cmd = command("git");
         cmd.env("GIT_TERMINAL_PROMPT", "0");
         cmd.env("PATH", augmented_path());
-        if let Some(tok) = token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            cmd.env("GITKIT_GL_TOKEN", tok);
-            cmd.arg("-c").arg("credential.helper=");
-            cmd.arg("-c").arg(
-                "credential.helper=!f() { echo username=oauth2; echo \"password=$GITKIT_GL_TOKEN\"; }; f",
-            );
-        }
+        configure_git_auth(&mut cmd, token.as_deref());
         cmd.args(["clone", "--progress", &url, &target_str]);
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::piped());

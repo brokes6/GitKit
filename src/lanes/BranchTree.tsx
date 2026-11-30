@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { ChevronRight, Folder, FolderOpen, GitBranch } from "lucide-react";
 import { branchColor } from "../git";
 import { treeRows } from "./stackModel";
 import type { StackModel } from "./stackModel";
 import { tf, tx } from "../i18n";
+import { usePresence } from "./usePresence";
 
 // ─── branch tree ────────────────────────────────────────────────────────────
 
@@ -13,6 +14,25 @@ const BRANCH_PAGE_SIZE = 80;
 type BranchRow = { name: string; depth: number };
 type FolderRow = { prefix: string; branches: BranchRow[] };
 type VisibleRow = (BranchRow & { folderPrefix?: string }) | (FolderRow & { open: boolean });
+
+function BranchFolder({ row, onToggle, children }: {
+  row: FolderRow & { open: boolean }; onToggle: () => void; children: () => ReactNode;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  const presence = usePresence(row.open, panel, 200);
+  const Icon = row.open ? FolderOpen : Folder;
+  return <div>
+    <button type="button" className="lk-tree-row lk-tree-folder" aria-expanded={row.open} onClick={onToggle}>
+      <ChevronRight size={12} className="lk-tree-folder-chevron" aria-hidden="true" />
+      <Icon size={14} aria-hidden="true" />
+      <span className="lk-tree-name">{row.prefix}/</span>
+      <span className="lk-tree-count">{row.branches.length}</span>
+    </button>
+    {presence.mounted && <div ref={panel} className="lk-tree-folder-content" {...presence.attrs}>
+      <div>{children()}</div>
+    </div>}
+  </div>;
+}
 
 function groupBranches(rows: BranchRow[], model: StackModel) {
   const grouped: (BranchRow | FolderRow)[] = [];
@@ -82,17 +102,13 @@ export function BranchTree({ model, laneIndex, highlight = [], current, onPick, 
       aria-label={tx("搜索分支")} placeholder={tf("搜索 {0} 条分支", rows.length)}
       onChange={e => { setQuery(e.target.value); setLimit(BRANCH_PAGE_SIZE); }} />}
     <div className="lk-tree-scroll">
-      {visible.slice(0, limit).map(row => {
-        if (!("prefix" in row)) return renderBranch(row, row.folderPrefix);
+      {visible.slice(0, limit).map((row, index) => {
+        if (!("prefix" in row)) return row.folderPrefix ? null : renderBranch(row);
         const { prefix, branches, open } = row;
-        const Icon = open ? FolderOpen : Folder;
-        return <button key={`folder:${prefix}`} type="button" className="lk-tree-row lk-tree-folder" aria-expanded={open}
-            onClick={() => setExpanded(previous => new Map(previous).set(prefix, !open))}>
-            <ChevronRight size={12} className="lk-tree-folder-chevron" aria-hidden="true" />
-            <Icon size={14} aria-hidden="true" />
-            <span className="lk-tree-name">{prefix}/</span>
-            <span className="lk-tree-count">{branches.length}</span>
-        </button>;
+        return <BranchFolder key={`folder:${prefix}`} row={row}
+          onToggle={() => setExpanded(previous => new Map(previous).set(prefix, !open))}>
+          {() => branches.slice(0, limit - index - 1).map(branch => renderBranch(branch, prefix))}
+        </BranchFolder>;
       })}
       {visible.length > limit && <button type="button" className="lk-menu-row"
         onClick={() => setLimit(n => n + BRANCH_PAGE_SIZE)}>{tx("显示更多分支")}</button>}

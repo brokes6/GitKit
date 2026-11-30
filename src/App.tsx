@@ -14,8 +14,6 @@ import { useExitPresence, useOutsideMenuPress } from "./menuPresence";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
-import { GITLAB_CAPABILITIES, tokenCapability, tokenExpiry } from "./gitlabToken";
-import type { GitlabTokenInfo } from "./gitlabToken";
 import { GITHUB_CAPABILITIES, GITHUB_TOKEN_KINDS, githubCapability, githubTokenExpiry, validGithubUrl } from "./githubToken";
 import type { GithubTokenInfo } from "./githubToken";
 import { createTokenInfoCache } from "./tokenInfoCache";
@@ -34,7 +32,7 @@ import {
   loadProjectStatusSummary, invoke, pickRepoFolder, openRepo, initRepo, loadBranches, loadRemotes, loadHistory,
   loadWorkingStatus, ignoreUntracked, stageFiles, unstageFiles, loadCommitFiles, commitFileDiff, workingFileDiff, filePreview,
   attributeBranches, hasChanges, checkoutBranch, stashPush, stashApply, stashDrop, stashFiles, stashFileDiff, cherryPick, cherryPickPreflight,
-  createBranch, undoBranchCreation, type BranchCreation, deleteBranch, renameBranch, removeWorktree, checkoutSync, commit as gitCommit, undoCommitPreview, undoLastCommit, fetchAll, pull, push, forcePushTarget, forcePushPreview, forcePush, gitlabTest, gitlabTokenInfo, githubTokenInfo,
+  createBranch, undoBranchCreation, type BranchCreation, deleteBranch, renameBranch, removeWorktree, checkoutSync, commit as gitCommit, undoCommitPreview, undoLastCommit, fetchAll, pull, push, forcePushTarget, forcePushPreview, forcePush, githubTokenInfo,
   createPullRequest, lookupBranchRequest, openPlatformRequest, type PlatformRequest, BranchInUseError, branchColor, createBranchColors, checkForUpdate, getAppVersion, discardFile, discardAll,
   checkDeps, mergePreview, loadTags, createTag, pushTag, githubCreateRepo, gitlabCreateRepo, gitRemoteAdd,
   cloneRepo, pickCloneParent, repoNameFromUrl, startWatch, stopWatch,
@@ -64,7 +62,7 @@ import { useAppForeground } from "./useAppForeground";
 import { MergeRequestPopover, MergeRequestDetail } from "./MergeRequests";
 import type { MrSummary } from "./mergeRequestTypes";
 import { useMergeRequests } from "./useMergeRequests";
-import { mrCommitFiles } from "./mergeRequestHelpers";
+import { mrCommitFiles, mrErrorMessage } from "./mergeRequestHelpers";
 export type { WorkingFile } from "./workingStatus";
 import "./styles/settings.css";
 
@@ -2254,16 +2252,6 @@ function loadConn(key: string): RemoteConn {
     return { url: typeof c.url === "string" ? c.url : "", token: typeof c.token === "string" ? c.token : "" };
   } catch { return { url: "", token: "" }; }
 }
-function saveConn(key: string, c: RemoteConn): boolean {
-  try { localStorage.setItem(key, JSON.stringify(c)); } catch {
-    toast.error(tx("无法保存账号配置，请重试"));
-    return false;
-  }
-  window.dispatchEvent(new Event("gitkit-credentials-changed"));
-  return true;
-}
-const loadGitlab = () => loadConn("gitkit.gitlab");
-
 // Host of a remote URL (https or scp-style git@host:path); "" for none.
 function hostOf(url: string): string {
   try { if (/^https?:\/\//.test(url)) return new URL(url).host; } catch { /* fall through */ }
@@ -2307,8 +2295,8 @@ interface CreatedRemote {
 }
 function loadRepoAccounts(): RepoAccount[] {
   const accounts: RepoAccount[] = loadGithubAccounts().map((account) => ({ ...account, provider: "github" }));
-  const gitlab = loadGitlab();
-  if (gitlab.token.trim()) accounts.push({ ...gitlab, id: "gitlab", label: "", provider: "gitlab" });
+  const instance = readGlabInstance();
+  if (instance) accounts.push({ url: instance, token: "", id: "gitlab", label: "", provider: "gitlab" });
   return accounts;
 }
 // GitHub accounts whose configured host matches the remote: a blank-url account
@@ -2328,17 +2316,10 @@ function matchingPRAccounts(remoteUrl: string): GithubAccount[] {
   });
 }
 
-// Pick the token whose configured host matches the remote (GitHub public is
-// special-cased); falls back to whichever single token is configured. This is
-// the non-interactive fallback; `resolveRemoteToken` handles the multi-account
-// prompt before delegating here.
+// The connected GitLab instance uses the native Git credential helper.
 function pickRemoteToken(remoteUrl: string): string | undefined {
-  const cands = githubCandidates(remoteUrl);
-  if (cands.length) return cands[0].token;
-  const gl = loadGitlab();
-  const host = hostOf(remoteUrl);
-  if (host && gl.url && host === hostOf(gl.url) && gl.token) return gl.token;
-  return gl.token || loadGithubAccounts()[0]?.token || undefined;
+  if (requestRepository(remoteUrl, readGlabInstance())) return undefined;
+  return githubCandidates(remoteUrl)[0]?.token;
 }
 
 // ─── Modal shell (shared style for all dialogs) ──────────────────────────────
@@ -2893,6 +2874,7 @@ function CloneDialog({ onClose, onDone }: {
 
   const trimmedUrl = url.trim();
   const isHttp = /^https?:\/\//i.test(trimmedUrl);
+  const viaGlab = !!requestRepository(trimmedUrl, readGlabInstance());
   // Accept https://, git@host:…, ssh://, git://, or any path ending in .git.
   const looksValid =
     /^(https?|ssh|git):\/\//i.test(trimmedUrl) ||
@@ -2913,7 +2895,7 @@ function CloneDialog({ onClose, onDone }: {
     setErr(null);
     setProg({ phase: tx("准备克隆"), percent: null, raw: "" });
     // For HTTPS, use the token typed here, else fall back to a configured account.
-    const tok = isHttp ? (token.trim() || pickRemoteToken(trimmedUrl)) : undefined;
+    const tok = isHttp && !viaGlab ? (token.trim() || pickRemoteToken(trimmedUrl)) : undefined;
     try {
       const path = await cloneRepo(trimmedUrl, dest, tok, (p) => setProg(p));
       toast.success(tf("已克隆仓库：{0}", name), { description: path });
@@ -2970,7 +2952,7 @@ function CloneDialog({ onClose, onDone }: {
         )}
       </Field>
 
-      {isHttp && (
+      {isHttp && !viaGlab && (
         <Field label={tx("访问令牌（可选，私有仓库需要）")}>
           <input value={token} onChange={(e) => setToken(e.target.value)} disabled={busy}
             type="password" placeholder={tx("留空则使用已配置的账号令牌")}
@@ -3878,7 +3860,6 @@ function IdentitySettings({ identities, setIdentities, defaultId, setDefaultId, 
 
 // Metadata survives settings navigation for this app session; credentials are
 // part of cache identity so an edited token cannot reuse another token's grants.
-const gitlabInfoCache = createTokenInfoCache(gitlabTokenInfo);
 const githubInfoCache = createTokenInfoCache(githubTokenInfo);
 
 function TokenSettingsLink({ provider, url, tokenKind }: {
@@ -3910,7 +3891,7 @@ function TokenSettingsLink({ provider, url, tokenKind }: {
 type GlabStep = "instance" | "login" | "checking" | "failed" | "connected";
 
 function GlabConnectDialog({ onClose, onConnected }: { onClose: () => void; onConnected: (origin: string) => void }) {
-  const [draft, setDraft] = useState(() => loadGitlab().url || "https://gitlab.com");
+  const [draft, setDraft] = useState(() => readGlabInstance() || loadConn("gitkit.gitlab").url || "https://gitlab.com");
   const [step, setStep] = useState<GlabStep>("instance");
   const [error, setError] = useState("");
   const [user, setUser] = useState("");
@@ -3941,9 +3922,9 @@ function GlabConnectDialog({ onClose, onConnected }: { onClose: () => void; onCo
       setUser(account);
       setStep("connected");
     } catch (cause) {
-      if (active.current) { setError(String(cause)); setStep("failed"); }
+      if (active.current) { setError(String(cause)); setStep(step === "instance" ? "login" : "failed"); }
     } finally { checking.current = false; }
-  }, [origin, onConnected]);
+  }, [origin, onConnected, step]);
 
   useEffect(() => {
     if (step !== "login") return;
@@ -3980,7 +3961,7 @@ function GlabConnectDialog({ onClose, onConnected }: { onClose: () => void; onCo
     {step === "instance" ? <form noValidate className="flex flex-col gap-4" onSubmit={event => {
       event.preventDefault();
       if (!origin) { setError(tx("请输入 GitLab 的 HTTP 或 HTTPS 根地址，可包含端口。")); return; }
-      setError(""); setStep("login");
+      void verify();
     }}>
       <label className="gk-settings-field">{tx("GitLab 实例地址")}
         <input type="url" required autoFocus value={draft} onChange={event => { setDraft(event.target.value); setError(""); }}
@@ -4024,259 +4005,108 @@ function GlabConnectDialog({ onClose, onConnected }: { onClose: () => void; onCo
   </SettingsFormDialog>;
 }
 
+const MR_NOTIFICATIONS_KEY = "gitkit.gitlab.notifications";
+
+function loadMrNotifications(): boolean {
+  try { return localStorage.getItem(MR_NOTIFICATIONS_KEY) !== "off"; }
+  catch { return true; }
+}
+
+function MrNotificationSettings({ enabled, onChange }: { enabled: boolean; onChange: (enabled: boolean) => void }) {
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState<{ message: string; error?: boolean } | null>(null);
+
+  const testNotification = async () => {
+    setTesting(true);
+    setResult(null);
+    try {
+      await invoke("mr_test_notification", { english: getCurrentLanguage() === "en" });
+      setResult({ message: tx("已请求发送。没看到通知时，请检查系统通知设置。") });
+    } catch (error) {
+      setResult({ message: mrErrorMessage(error), error: true });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return <SettingsGroup title={tx("合并请求通知")}>
+    <SettingsRow label={tx("接收提醒")} description={tx("有人请你审阅或指派你处理合并请求时提醒。关闭后，收件箱仍会更新。")}>
+      <button type="button" className="gk-settings-switch" role="switch" aria-label={tx("合并请求通知")}
+        aria-checked={enabled} onClick={() => onChange(!enabled)}><span /></button>
+    </SettingsRow>
+    <SettingsRow label={tx("系统通知")} description={<>
+      <span>{tx("GitKit 在后台运行时使用系统通知。")}</span>
+      {result && <span className="block" role={result.error ? "alert" : "status"}>{result.message}</span>}
+    </>}>
+      <button type="button" className="gk-settings-secondary" disabled={testing || !isTauri()} onClick={() => void testNotification()}>
+        {tx("发送测试通知")}
+      </button>
+    </SettingsRow>
+  </SettingsGroup>;
+}
+
+interface MrNotificationNotice {
+  epoch: number;
+  noticeId: number;
+  expiresAt: number;
+  mrId: number;
+  count: number;
+  title: string;
+  description: string;
+}
+
 function GlabSettings() {
   const t = useTheme();
   const [instance, setInstance] = useState(readGlabInstance);
   const [open, setOpen] = useState(false);
+  const [account, setAccount] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
   const save = useCallback((value: string) => {
     localStorage.setItem("gitkit.glab.instance", value);
+    setAccount(null);
+    setError("");
     setInstance(value);
+    setRevision(n => n + 1);
     window.dispatchEvent(new Event("gitkit-credentials-changed"));
   }, []);
-  return <SettingsGroup title="GitLab CLI"><div className="gk-settings-inset flex flex-col gap-3">
-    <p className="text-xs" style={{ color: t.textSec }}>{tx("使用 glab 的登录账号查看和创建当前分支的合并请求。")}</p>
-    {instance ? <div className="flex items-center justify-between gap-3 text-xs"><code>{new URL(instance).host}</code>
-      <button className="gk-conn-button px-2 py-1" onClick={() => { try { save(""); setError(""); } catch (e) { setError(String(e)); } }}>{tx("断开 CLI 连接")}</button></div>
-    : <button type="button" className="gk-settings-secondary self-start" onClick={() => { setError(""); setOpen(true); }}>{tx("连接 glab")}</button>}
-    {open && <GlabConnectDialog onClose={() => setOpen(false)} onConnected={save} />}
-    {error && <p role="alert" className="gk-settings-error">{error}</p>}
-  </div></SettingsGroup>;
-}
-
-// GitLab integration settings and personal access token metadata.
-function RemoteConnSettings({ storageKey, title, desc, urlPlaceholder, tokenPlaceholder, hint, test }: {
-  storageKey: string; title: string; desc: string;
-  urlPlaceholder: string; tokenPlaceholder: string; hint: string;
-  test: (url: string, token: string) => Promise<string>;
-}) {
-  const t = useTheme();
-  const [saved, setSaved] = useState<RemoteConn>(() => loadConn(storageKey));
-  const configured = saved.token.trim().length > 0;
-  const [editing, setEditing] = useState(false);
-  const [url, setUrl] = useState(saved.url);
-  const [token, setToken] = useState(saved.token);
-  const [showToken, setShowToken] = useState(false);
-  const [status, setStatus] = useState<{ kind: "idle" | "testing" | "ok" | "err"; msg?: string }>({ kind: "idle" });
-  const [info, setInfo] = useState<GitlabTokenInfo | null>(() => gitlabInfoCache.read(saved.url, saved.token)?.info ?? null);
-  const [infoError, setInfoError] = useState(() => gitlabInfoCache.read(saved.url, saved.token)?.error ?? "");
-  const [checkedAt, setCheckedAt] = useState<number | null>(() => gitlabInfoCache.read(saved.url, saved.token)?.checkedAt ?? null);
-  const [loading, setLoading] = useState(false);
-  const [refresh, setRefresh] = useState(0);
-  const [now, setNow] = useState(Date.now);
-  const testRequest = useRef(0);
-  const handledRefresh = useRef(refresh);
-
   useEffect(() => {
-    let cancelled = false;
-    if (!configured || editing) return;
-    const cached = gitlabInfoCache.read(saved.url, saved.token);
-    setInfo(cached?.info ?? null); setInfoError(cached?.error ?? ""); setCheckedAt(cached?.checkedAt ?? null);
-    const force = refresh !== handledRefresh.current;
-    handledRefresh.current = refresh;
-    if (!force && gitlabInfoCache.isFresh(saved.url, saved.token)) { setLoading(false); return; }
-    setLoading(true);
-    void gitlabInfoCache.load(saved.url, saved.token, force).then(result => {
-      if (!cancelled) {
-        setInfo(result.info); setInfoError(result.error); setCheckedAt(result.checkedAt);
-        setNow(Date.now()); setLoading(false);
-      }
-    });
-    return () => { cancelled = true; };
-  }, [saved, configured, editing, refresh]);
-  useClockTick(() => setNow(Date.now()));
-  useEffect(() => () => { testRequest.current++; }, []);
+    if (!instance) return;
+    let version = 0;
+    const verify = () => {
+      const request = ++version;
+      void invoke<string>("glab_account", { instanceUrl: instance }).then(user => {
+        if (version !== request) return;
+        setAccount(user);
+        setError("");
+      }).catch(cause => {
+        if (version !== request) return;
+        setAccount(null);
+        setError(String(cause));
+      });
+    };
+    verify();
+    window.addEventListener("focus", verify);
+    return () => { version++; window.removeEventListener("focus", verify); };
+  }, [instance, revision]);
 
-  const validUrl = (() => {
-    try {
-      const parsed = new URL(url.trim());
-      return ["http:", "https:"].includes(parsed.protocol) && !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
-    } catch { return false; }
-  })();
-  const canSave = validUrl && token.trim().length > 0;
-  const canTest = canSave && status.kind !== "testing";
-  const resetResult = () => {
-    testRequest.current++;
-    setStatus({ kind: "idle" }); setInfo(null); setInfoError(""); setCheckedAt(null); setLoading(false);
-  };
-  const runTest = async () => {
-    if (!canTest) return;
-    const request = ++testRequest.current;
-    setStatus({ kind: "testing" }); setInfo(null); setInfoError(""); setLoading(true);
-    const [connection, metadata] = await Promise.allSettled([
-      test(url.trim(), token.trim()), gitlabInfoCache.load(url.trim(), token.trim(), true),
-    ]);
-    if (request !== testRequest.current) return;
-    setStatus(connection.status === "fulfilled"
-      ? { kind: "ok", msg: tf("已连接：{0}", connection.value) }
-      : { kind: "err", msg: String(connection.reason) });
-    if (metadata.status === "fulfilled") {
-      setInfo(metadata.value.info); setInfoError(metadata.value.error); setCheckedAt(metadata.value.checkedAt); setNow(Date.now());
-    }
-    else setInfoError(String(metadata.reason));
-    setLoading(false);
-  };
-  const beginEdit = () => { resetResult(); setUrl(saved.url); setToken(saved.token); setShowToken(false); setEditing(true); };
-  const cancelEdit = () => {
-    resetResult(); setUrl(saved.url); setToken(saved.token); setShowToken(false); setEditing(false);
-    const cached = gitlabInfoCache.read(saved.url, saved.token);
-    setInfo(cached?.info ?? null); setInfoError(cached?.error ?? ""); setCheckedAt(cached?.checkedAt ?? null);
-  };
-  const saveNow = () => {
-    if (!canSave) return;
-    const next = { url: url.trim().replace(/\/+$/, ""), token: token.trim() };
-    if (!saveConn(storageKey, next)) return;
-    if (next.url !== saved.url || next.token !== saved.token) gitlabInfoCache.invalidate(saved.url, saved.token);
-    setSaved(next); resetResult(); setShowToken(false); setEditing(false);
-    const cached = gitlabInfoCache.read(next.url, next.token);
-    setInfo(cached?.info ?? null); setInfoError(cached?.error ?? ""); setCheckedAt(cached?.checkedAt ?? null);
-    toast.success(tx("GitLab 集成已保存"));
-  };
-  const removeNow = () => {
-    if (!saveConn(storageKey, { url: "", token: "" })) return;
-    gitlabInfoCache.invalidate(saved.url, saved.token);
-    setSaved({ url: "", token: "" });
-    setUrl(""); setToken(""); resetResult(); setShowToken(false); setEditing(false);
-    toast.success(tx("已删除集成"));
-  };
-
-  const expiry = tokenExpiry(info, now);
-  const initialLoading = loading && !info;
-  const inactive = info?.revoked || info?.active === false || expiry.expired;
-  const stateLabel = info?.revoked ? tx("已撤销") : expiry.expired ? tx("已过期") : info?.active === false ? tx("不可用") : loading ? tx(info ? "更新中" : "查询中") : info?.active ? tx("有效") : tx("待确认");
-  const stateColor = inactive ? t.red : info?.active ? t.green : t.textSec;
-  const inputStyle = { background: t.inputBg, color: t.text, border: `0.5px solid ${t.inputBorder}`, borderRadius: R - 3 } as const;
-
-  const metadata = (
-    <div className="flex flex-col gap-4" role={initialLoading ? "status" : undefined} aria-label={initialLoading ? tx("读取中…") : undefined} aria-busy={loading}>
-      <dl className="gk-token-summary grid grid-cols-3 gap-4 py-4" style={{ borderBottom: `0.5px solid ${t.border}` }}>
-        {[
-          { title: tx("Token 名称"), value: info?.name || tx("无法确认"), color: t.text },
-          { title: tx("到期时间"), value: tx(expiry.date), color: t.text },
-          { title: tx("剩余有效期"), value: inactive ? tx(expiry.expired ? "已过期" : info?.revoked ? "已撤销" : "不可用") : tx(expiry.label), color: inactive ? t.red : expiry.tone === "green" ? t.green : expiry.tone === "amber" ? t.amber : t.textSec },
-        ].map(item => <div key={item.title} className="min-w-0 flex flex-col gap-1.5">
-          <dt className="text-xs" style={{ color: t.textSec }}>{item.title}</dt>
-          <dd className="text-xs font-medium break-words tabular-nums" style={{ color: item.color }}>
-            {initialLoading ? <Skeleton width="76%" height={12} color={t.rowHover} /> : item.value}
-          </dd>
-        </div>)}
-      </dl>
-      {infoError && <div role="status" className="flex items-start gap-2 text-xs leading-relaxed" style={{ color: t.amber }}>
-        <AlertTriangle size={14} className="shrink-0 mt-0.5" /><span>{translateNativeMessage(infoError)}</span>
-      </div>}
-      <details className="gk-settings-help">
-        <summary>{tx("Token 权限")}</summary>
-        <p className="gk-settings-description">{tx("按令牌授权范围判断")}</p>
-        <div className="gk-token-grid grid grid-cols-3 gap-2">
-          {GITLAB_CAPABILITIES.map(capability => {
-            const permission = tokenCapability(info, capability, now);
-            const granted = permission === "granted";
-            const color = granted ? t.green : permission === "inactive" ? t.red : t.textSec;
-            const Icon = granted ? Check : permission === "unknown" ? Minus : X;
-            return <div key={capability.title} className="min-w-0 py-1 flex flex-col gap-1.5">
-              <span className="text-xs font-medium" style={{ color: t.text }}>{tx(capability.title)}</span>
-              <span className="flex items-center gap-1 text-xs font-medium min-h-3" style={{ color }}>
-                {initialLoading ? <Skeleton width={54} height={10} color={t.rowHover} /> : <><Icon size={12} />{granted ? tx("已拥有") : permission === "denied" ? tx("未授权") : permission === "inactive" ? tx("令牌不可用") : tx("无法确认")}</>}
-              </span>
-              <span className="text-xs leading-relaxed" style={{ color: t.textSec }}>{tx(capability.detail)}</span>
-            </div>;
-          })}
-        </div>
-        <div className="flex items-center gap-1.5 flex-wrap text-xs" style={{ color: t.textSec }}>
-          <span>{tx("原始 scopes")}</span>
-          {initialLoading ? <Skeleton width={96} height={11} color={t.rowHover} /> : info?.scopes?.length ? info.scopes.map(scope => <code key={scope} className="px-1.5 py-0.5 rounded break-all"
-            style={{ color: t.text, background: t.inputBg }}>{scope}</code>) : <span>· {info?.granular ? tx("细粒度授权") : info?.scopes ? tx("无") : tx("无法确认")}</span>}
-        </div>
-        <p className="text-xs leading-relaxed" style={{ color: t.textSec }}>
-          {info?.granular ? tx("此 Token 使用细粒度授权，请在 GitLab 中查看具体资源与权限。") : tx("以上为 Token 授权能力，实际操作仍受项目角色、保护分支及实例配置限制。")}
-        </p>
-      </details>
+  return <SettingsGroup title={tx("GitLab 集成")}><div className="gk-settings-inset flex flex-col gap-3">
+    <p className="text-xs" style={{ color: t.textSec }}>{tx("收件箱、合并请求和 HTTPS Git 操作共用 glab 登录。")}</p>
+    {instance && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      <code>{new URL(instance).host}</code>
+      {account ? <span style={{ color: t.green }}>{tf("已通过 glab 连接 @{0}", account)}</span>
+        : !error && <span role="status">{tx("正在验证 glab 账号…")}</span>}
+    </div>}
+    {error && <p role="alert" className="gk-settings-error">{error}</p>}
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className="gk-settings-secondary" onClick={() => setOpen(true)}>
+        {instance ? tx("重新连接") : tx("连接 glab")}</button>
+      {instance && <button type="button" className="gk-conn-button px-2 py-1"
+        onClick={() => { try { save(""); } catch (cause) { setError(String(cause)); } }}>
+        {tx("断开 CLI 连接")}</button>}
     </div>
-  );
-
-  return (
-    <>
-      <SettingsHeader title={title} description={desc} action={!configured &&
-        <button type="button" {...press(beginEdit)} className="gk-settings-primary"><Plus size={14} />{tx("新增集成")}</button>} />
-      <SettingsGroup title={tx("GitLab 实例")}>
-        {configured ? (
-          <div className="gk-settings-inset">
-            <div className="flex flex-wrap items-center gap-3 pb-4" style={{ borderBottom: `0.5px solid ${t.border}` }}>
-              <Cloud size={22} className="shrink-0" style={{ color: t.accent }} />
-              <div className="flex flex-col gap-1 min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold break-all" style={{ color: t.text }}>{hostOf(saved.url) || saved.url}</span>
-                  {!editing && (initialLoading ? <Skeleton width={36} height={14} color={t.rowHover} /> : <span className="text-xs px-1.5 py-0.5 rounded" style={{ color: stateColor, background: inactive ? t.redBg : info?.active ? t.greenBg : t.inputBg }}>{stateLabel}</span>)}
-                </div>
-                <span className="text-xs font-mono" style={{ color: t.textSec }}>••••••••{saved.token.length > 4 ? saved.token.slice(-4) : ""}</span>
-              </div>
-              <button {...press(beginEdit)} className="gk-settings-secondary"><Pencil size={12} />{tx("修改集成")}</button>
-            </div>
-            {!editing && <div className="flex flex-col pt-3">
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-xs font-semibold" style={{ color: t.text }}>{tx("令牌信息")}</h3>
-                {checkedAt && <span className="text-xs ml-auto" style={{ color: t.textSec }}>{tf("查询于 {0}", new Date(checkedAt).toLocaleTimeString(getCurrentLanguage() === "en" ? "en-US" : "zh-CN", { hour: "2-digit", minute: "2-digit" }))}</span>}
-                <button {...press(() => setRefresh(value => value + 1))} disabled={loading}
-                  className="gk-conn-button flex items-center gap-1.5 px-2 py-1 text-xs cursor-pointer disabled:opacity-50"
-                  style={{ color: t.textSec, borderRadius: R - 3 }}><RefreshCw size={12} className={loading ? "animate-spin" : undefined} />{tx("刷新信息")}</button>
-              </div>
-              {metadata}
-            </div>}
-            <TokenSettingsLink provider="gitlab" url={saved.url} />
-          </div>
-        ) : (
-          <SettingsRow label={tx("尚未配置个人访问令牌")}>
-            <TokenSettingsLink provider="gitlab" url={url} />
-          </SettingsRow>
-        )}
-      </SettingsGroup>
-      {editing && <SettingsFormDialog title={configured ? tx("修改集成") : tx("新增集成")} Icon={Cloud} onClose={cancelEdit}>
-        <form onSubmit={event => { event.preventDefault(); saveNow(); }} className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2">
-            <label htmlFor="gitlab-instance" className="text-xs font-medium" style={{ color: t.text }}>{tx("实例地址")}</label>
-            <input id="gitlab-instance" value={url} onChange={e => { setUrl(e.target.value); resetResult(); }} autoFocus
-              placeholder={urlPlaceholder} autoComplete="url" spellCheck={false} aria-describedby="gitlab-url-hint"
-              className="w-full text-xs px-3 py-2.5 outline-none font-mono" style={inputStyle} />
-            <span id="gitlab-url-hint" className="text-xs" style={{ color: url.trim() && !validUrl ? t.amber : t.textSec }}>
-              {url.trim() && !validUrl ? tx("请输入 http:// 或 https:// 开头的完整实例地址") : tx("填写 GitLab 实例根地址，可包含自建实例的子路径。")}
-            </span>
-          </div>
-          <div className="flex flex-col gap-2">
-            <label htmlFor="gitlab-token" className="text-xs font-medium" style={{ color: t.text }}>{tx("个人访问令牌")}</label>
-            <div className="flex items-center pr-1" style={inputStyle}>
-              <input id="gitlab-token" value={token} onChange={e => { setToken(e.target.value); resetResult(); }}
-                type={showToken ? "text" : "password"} placeholder={tokenPlaceholder} autoComplete="off" spellCheck={false} aria-describedby="gitlab-token-hint"
-                className="flex-1 min-w-0 text-xs px-3 py-2.5 outline-none font-mono bg-transparent" style={{ color: t.text }} />
-              <button type="button" {...press(() => setShowToken(value => !value))} className="gk-conn-button p-2 cursor-pointer"
-                style={{ color: t.textSec }} aria-label={showToken ? tx("隐藏令牌") : tx("显示令牌")} aria-pressed={showToken}>
-                {showToken ? <EyeOff size={14} /> : <Eye size={14} />}
-              </button>
-            </div>
-            <span id="gitlab-token-hint" className="text-xs leading-relaxed" style={{ color: t.textSec }}>{hint}</span>
-          </div>
-          <div className="flex flex-col gap-2" aria-live="polite">
-            {status.kind === "ok" || status.kind === "err" ? <span className="flex items-start gap-1.5 text-xs leading-relaxed"
-              style={{ color: status.kind === "ok" ? t.green : t.red }}>
-              {status.kind === "ok" ? <Check size={14} className="shrink-0 mt-0.5" /> : <AlertTriangle size={14} className="shrink-0 mt-0.5" />}{translateNativeMessage(status.msg ?? "")}
-            </span> : loading ? <span role="status" aria-label={tx("正在检测连接并读取令牌信息…")} aria-busy="true" className="inline-flex items-center gap-1.5 min-h-3.5">
-              <Skeleton width={12} height={12} color={t.rowHover} />
-              <Skeleton width="62%" height={10} color={t.rowHover} />
-            </span> : <span className="text-xs" style={{ color: t.textSec }}>{tx("检测连接可预览当前令牌的有效期和权限。")}</span>}
-          </div>
-          <TokenSettingsLink provider="gitlab" url={url} />
-          <div className="flex flex-wrap items-center gap-2 pt-4" style={{ borderTop: `0.5px solid ${t.border}` }}>
-            {configured && <button type="button" {...press(removeNow)} className="gk-settings-quiet gk-settings-danger">{tx("删除集成")}</button>}
-            <button type="button" {...press(runTest)} disabled={!canTest} className="gk-settings-secondary">
-              <RefreshCw size={12} className={status.kind === "testing" ? "animate-spin" : undefined} />{tx("检测连接")}</button>
-            <div className="flex-1" />
-            <button type="button" {...press(cancelEdit)} className="gk-settings-quiet">{tx("取消")}</button>
-            <button type="submit" {...press(saveNow)} disabled={!canSave} className="gk-settings-primary">{tx("保存集成")}</button>
-          </div>
-          {(info || infoError) && metadata}
-        </form>
-      </SettingsFormDialog>}
-    </>
-  );
+    {open && <GlabConnectDialog onClose={() => setOpen(false)} onConnected={save} />}
+  </div></SettingsGroup>;
 }
 
 // GitHub integration: multiple accounts (label + optional GHE url + token) so one
@@ -5055,7 +4885,7 @@ function ProjectPrefsSettings({ identities }: { identities: Identity[] }) {
 
 function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
   paletteId, setPaletteId, themeMode, setThemeMode, language, setLanguage, dailyCheck, setDailyCheck,
-  onRunCheckNow, checkBusy, checkProgress, projectCount, lanesProject, initialSection = "identity", onClose }: {
+  onRunCheckNow, checkBusy, checkProgress, projectCount, mrNotifications, onMrNotifications, lanesProject, initialSection = "identity", onClose }: {
   identities: Identity[]; setIdentities: React.Dispatch<React.SetStateAction<Identity[]>>;
   defaultId: string; setDefaultId: (id: string) => void;
   paletteId: PaletteId; setPaletteId: (id: PaletteId) => void;
@@ -5063,6 +4893,7 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
   language: Language; setLanguage: (language: Language) => void;
   dailyCheck: DailyCheck; setDailyCheck: (c: DailyCheck) => void;
   onRunCheckNow: () => void; checkBusy: boolean; checkProgress: CheckProgress | null; projectCount: number;
+  mrNotifications: boolean; onMrNotifications: (enabled: boolean) => void;
   /** The open repository, for per-project lane settings (its trunk). */
   lanesProject?: LanesSettingsProject;
   initialSection?: "identity" | "github" | "gitlab" | "lanes";
@@ -5168,11 +4999,10 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
                 defaultId={defaultId} setDefaultId={setDefaultId} onOpenProjects={() => setSection("projects")} />
             )}
             {section === "gitlab" && (
-              <section className="gk-settings-page"><RemoteConnSettings storageKey="gitkit.gitlab" title={tx("GitLab 集成")}
-                desc={tx("填入 GitLab 实例地址与个人访问令牌 (Personal Access Token)，用于查看、创建及合并请求和推送认证。")}
-                urlPlaceholder="https://gitlab.example.com" tokenPlaceholder="glpat-…"
-                hint={tx("查看合并请求可用 read_api；创建与合并请求需要 api。仅拉取可用 read_repository，仅推送可用 write_repository。令牌保存在本机。")}
-                test={gitlabTest} /><GlabSettings /></section>
+              <section className="gk-settings-page">
+                <GlabSettings />
+                <MrNotificationSettings enabled={mrNotifications} onChange={onMrNotifications} />
+              </section>
             )}
             {section === "github" && <GithubAccountsSettings />}
             {section === "projects" && <ProjectPrefsSettings identities={identities} />}
@@ -6436,6 +6266,7 @@ export default function App() {
     remoteUrl: string,
     action: string,
   ): Promise<{ token?: string; account?: GithubAccount } | null> => {
+    if (requestRepository(remoteUrl, readGlabInstance())) return {};
     const cands = githubCandidates(remoteUrl);
     if (cands.length >= 2) {
       const key = activeProject?.path ?? "";
@@ -6476,8 +6307,9 @@ export default function App() {
         setCreateRepoTarget(null);
         throw new Error(tx("项目已配置远程仓库，请重新点击推送。"));
       }
-      const repo = target.created?.repo ?? await (account.provider === "gitlab" ? gitlabCreateRepo : githubCreateRepo)(
-        account.url, account.token, name, isPrivate, description);
+      const repo = target.created?.repo ?? await (account.provider === "gitlab"
+        ? gitlabCreateRepo(account.url, name, isPrivate, description)
+        : githubCreateRepo(account.url, account.token, name, isPrivate, description));
       const created = target.created ?? { account, repo, name, isPrivate, description };
       pendingCreatedRemotes.current.set(p, created);
       setCreateRepoTarget((current) => current?.path === p ? { ...current, created } : current);
@@ -6492,7 +6324,7 @@ export default function App() {
       if (target.hasHead && current.has_head) {
         if (current.current_branch !== info.current_branch) throw new Error(tx("仓库状态已变化，请重新点击推送。"));
         toast.loading(tx("仓库已创建,正在推送…"), { id: tid });
-        await push(p, account.token);
+        await push(p, account.provider === "gitlab" ? undefined : account.token);
         toast.success(tx("仓库已创建并推送"), { id: tid, description: repo.htmlUrl });
       } else {
         toast.success(tx("远程仓库已创建并连接；请先提交文件，再点击推送。"), { id: tid, description: repo.htmlUrl });
@@ -6759,37 +6591,80 @@ export default function App() {
   const [updateRows, setUpdateRows] = useState<UpdateRow[] | null>(null);
   const [checkFocused, setCheckFocused] = useState(false);
   const [credentialRevision, setCredentialRevision] = useState(0);
-  const mrConnection = loadGitlab();
-  const mr = useMergeRequests({url: mrConnection.url, token: mrConnection.token, credentialRevision, language});
+  const glabInstance = readGlabInstance();
+  useEffect(() => {
+    if (!isTauri()) return;
+    void invoke("glab_set_git_instance", { instanceUrl: glabInstance })
+      .catch(error => toast.error(String(error)));
+  }, [glabInstance]);
+  const [mrNotifications, setMrNotifications] = useState(loadMrNotifications);
+  const mrNotificationsRef = useRef(mrNotifications);
+  mrNotificationsRef.current = mrNotifications;
+  const changeMrNotifications = (enabled: boolean) => {
+    try {
+      localStorage.setItem(MR_NOTIFICATIONS_KEY, enabled ? "on" : "off");
+      setMrNotifications(enabled);
+    } catch {
+      toast.error(tx("无法保存通知设置，请重试"));
+    }
+  };
+  useEffect(() => {
+    if (!isTauri()) return;
+    void invoke("mr_set_notifications", { enabled: mrNotifications }).catch(error => toast.error(String(error)));
+  }, [mrNotifications]);
+  const mr = useMergeRequests({url: glabInstance, credentialRevision, language});
   const inboxKey = mr.key;
   const inboxEnabled = mr.enabled;
   const inboxRef = useRef(mr);
   inboxRef.current = mr;
+  const flushMrNotices = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
-    if (!inboxEnabled) return;
+    if (!inboxEnabled || !mrNotifications) return;
     let disposed = false;
-    const notificationId = "gitlab-review-requested";
-    const registration = listen<{epoch:number;mrId:number;count:number;title:string;description:string}>(
-      "gitlab-review-requested", ({payload}) => {
-        const current = () => !disposed && inboxRef.current.key === inboxKey
-          && inboxRef.current.snapshot?.epoch === payload.epoch;
-        if (!current()) return;
-        toast.info(payload.title, {id:notificationId,description:payload.description, duration:10000,
-          action:{label:tx("查看审阅"),onClick:() => {
-            if (!current()) return;
-            setDiffExpanded(false);
-            if (inboxRef.current.snapshot?.items.some(item => item.id === payload.mrId)) {
-              void inboxRef.current.select(payload.mrId);
-            } else inboxRef.current.backList();
-          }},
-        });
-      }).catch(() => undefined);
+    const pending = new Map<number, MrNotificationNotice>();
+    const toastId = "gitlab-review-requested";
+    const present = (notice: MrNotificationNotice) => {
+      const current = () => !disposed && mrNotificationsRef.current && inboxRef.current.key === inboxKey
+        && inboxRef.current.snapshot?.epoch === notice.epoch;
+      if (!current() || document.visibilityState !== "visible") return;
+      pending.delete(notice.noticeId);
+      toast.info(notice.title, { id: toastId, description: notice.description, duration: 10000,
+        action: { label: tx("查看合并请求"), onClick: () => {
+          if (!current()) return;
+          setDiffExpanded(false);
+          if (notice.count === 1 && inboxRef.current.snapshot?.items.some(item => item.id === notice.mrId)) {
+            void inboxRef.current.select(notice.mrId);
+          } else inboxRef.current.backList();
+        } },
+      });
+      void invoke("mr_ack_notification", { epoch: notice.epoch, noticeId: notice.noticeId }).catch(() => {
+        // Rust still owns the timeout and system-notification fallback.
+      });
+    };
+    const flush = () => {
+      const epoch = inboxRef.current.snapshot?.epoch;
+      for (const notice of pending.values()) {
+        // Leave time for the native acknowledgement before its fallback fires.
+        if (Date.now() + 250 >= notice.expiresAt || (epoch !== undefined && notice.epoch < epoch)) {
+          pending.delete(notice.noticeId);
+        } else if (epoch === notice.epoch) present(notice);
+      }
+    };
+    flushMrNotices.current = flush;
+    const registration = listen<MrNotificationNotice>("gitlab-review-requested", ({ payload }) => {
+      if (disposed || inboxRef.current.key !== inboxKey || document.visibilityState !== "visible") return;
+      pending.set(payload.noticeId, payload);
+      if (pending.size > 16) pending.delete(pending.keys().next().value!);
+      flush();
+    }).catch(() => undefined);
     return () => {
       disposed = true;
-      toast.dismiss(notificationId);
+      flushMrNotices.current = undefined;
+      toast.dismiss(toastId);
       void registration.then(unlisten => unlisten?.());
     };
-  }, [inboxEnabled, inboxKey]);
+  }, [inboxEnabled, inboxKey, mrNotifications]);
+  useEffect(() => { flushMrNotices.current?.(); }, [mr.snapshot?.epoch]);
   const mrFiles = useMemo(() => mr.diffVersion ? mrCommitFiles(mr.diffVersion) : [], [mr.diffVersion, language]);
   const checkRevisionRef = useRef(-1);
   const completedCheckRef = useRef(0);
@@ -6848,13 +6723,11 @@ export default function App() {
   const checkProjectsKey = JSON.stringify(projects.filter((project) => project.initialized !== false).map(({ id, name, path }) => ({ id, name, path })));
   useEffect(() => {
     if (!isTauri()) return;
-    const gl = loadGitlab();
     void invoke<CheckSnapshot>("daily_check_configure", {
       config: dailyCheck,
       projects: JSON.parse(checkProjectsKey),
       credentials: {
         github: loadGithubAccounts().map((a) => ({ id: a.id, host: a.url ? hostOf(a.url).split(":")[0] : "", token: a.token })),
-        gitlabHost: hostOf(gl.url).split(":")[0], gitlabToken: gl.token,
         preferences: loadPrefMap(ACCOUNT_PREFS),
       },
     }).then((snapshot) => applyCheckSnapshot.current(snapshot)).catch((error) => toast.error(tf("保存定时检查设置失败：{0}", error)));
@@ -7430,12 +7303,10 @@ export default function App() {
     if (!prUrl || !path) return null;
     const cli = readGlabInstance();
     if (cli && requestRepository(prUrl, cli)) return { provider: "gitlab", instanceUrl: cli, remoteUrl: prUrl, token: "", useGlab: true };
-    const instanceUrl = mrConnection.url || "https://gitlab.com";
-    if (mrConnection.token && requestRepository(prUrl, instanceUrl)) return { provider: "gitlab", instanceUrl, remoteUrl: prUrl, token: mrConnection.token };
     const accounts = matchingPRAccounts(prUrl);
     const account = accounts.find(a => a.id === accountChoice) ?? accounts.find(a => a.id === loadProjectAccountId(path)) ?? (accounts.length === 1 ? accounts[0] : null);
     return account ? { provider: "github", instanceUrl: account.url, token: account.token, remoteUrl: prUrl } : null;
-  }, [prUrl, path, accountChoice, credentialRevision, mrConnection.url, mrConnection.token]);
+  }, [prUrl, path, accountChoice, credentialRevision]);
   const latestConnection = useRef(prConnection);
   latestConnection.current = prConnection;
   const stillHere = () => currentPRContext.current === prContext && latestConnection.current === prConnection;
@@ -7443,14 +7314,14 @@ export default function App() {
   const laneRequestBranches = useMemo(() =>
     lanesBranches.filter((b) => !b.isRemote).map((b) => ({ name: b.name, head: b.head })), [lanesBranches]);
   const { requests: laneRequests, refresh: refreshLaneRequest } = useLaneRequests(hasHead ? prConnection : null, laneRequestBranches,
-    mr.snapshot?.items, mr.snapshot?.instanceUrl ?? (mrConnection.url || "https://gitlab.com"));
+    mr.snapshot?.items, mr.snapshot?.instanceUrl ?? (glabInstance || "https://gitlab.com"));
   const requestSettingsSection = useMemo(() => prConnection?.provider
     ?? (requestRepository(prUrl, "https://github.com") || (prUrl && matchingPRAccounts(prUrl).length) ? "github" : "gitlab"),
     [prConnection, prUrl, credentialRevision]);
   const term = requestSettingsSection === "github" ? tx("拉取请求") : tx("合并请求");
   const openRequest = async (item: PlatformRequest) => {
     if (!prConnection || !stillHere()) return;
-    const inboxInstance = (mrConnection.url || "https://gitlab.com").replace(/\/+$/, "");
+    const inboxInstance = glabInstance.replace(/\/+$/, "");
     if (prConnection.provider === "gitlab" && mr.enabled && prConnection.instanceUrl.replace(/\/+$/, "") === inboxInstance) {
       const snapshot = mr.snapshot?.items.some(row => row.id === item.id) ? mr.snapshot : await mr.refresh().catch(() => null);
       if (!stillHere()) return;
@@ -7672,14 +7543,14 @@ export default function App() {
   const refreshedMerges = useMemo(() => new Set<number>(), [mr.key, path, prUrl]);
   const syncReviewedMerge = useCallback((summary: MrSummary) => {
     if (!path || summary.state !== "merged" || refreshedMerges.has(summary.id)) return;
-    const instance = mrConnection.url || "https://gitlab.com";
+    const instance = glabInstance;
     const remote = remotes.find(r => requestRepository(r.url, instance) === summary.projectPathWithNamespace);
     if (!remote) return;
     refreshedMerges.add(summary.id);
     if (remote.url === prUrl) refreshLaneRequest(summary.sourceBranch, summary.id);
     // Fetch failure must not turn a confirmed merge into a failed submission.
     void invoke("git_refresh_remote_branches", {
-      path, remote: remote.name, expectedUrl: remote.url, token: mrConnection.token,
+      path, remote: remote.name, expectedUrl: remote.url, token: null,
     }).then(() => {
       realCache.current.delete(path);
       if (activePathRef.current === path) setReloadTick(n => n + 1);
@@ -7687,7 +7558,7 @@ export default function App() {
       refreshedMerges.delete(summary.id);
       if (activePathRef.current === path) toast.warning(tx("合并已完成，分支列表刷新失败"), { description: String(error) });
     });
-  }, [path, prUrl, remotes, mrConnection.url, mrConnection.token, refreshedMerges, refreshLaneRequest]);
+  }, [path, prUrl, remotes, glabInstance, refreshedMerges, refreshLaneRequest]);
 
   // A pending submission can be confirmed later by the detail subscription.
   const reviewedSummary = mr.latest?.summary ?? mr.detail?.summary;
@@ -7908,8 +7779,8 @@ export default function App() {
             onDropRequest={remotes.length > 0 && hasHead ? (source, target) => { void requestCreatePR(false, source, target); } : undefined}
             createRequestLabel={tf("创建{0}", term)}
             drawer={mr.selectedId !== null ? <LanesRequestDrawer onClose={mr.backWorkspace}>{mrDetail}</LanesRequestDrawer> : detailPanel} />
-          <MergeRequestPopover theme={theme} snapshot={mr.snapshot} open={mr.listOpen} repository={requestRepository(prRemote?.url ?? "", mrConnection.url || "https://gitlab.com")}
-            configured={mr.enabled} cliConnected={!!readGlabInstance()} error={mr.syncError} anchorRef={mr.anchorRef} onClose={mr.closeList}
+          <MergeRequestPopover theme={theme} snapshot={mr.snapshot} open={mr.listOpen} repository={requestRepository(prRemote?.url ?? "", glabInstance)}
+            configured={mr.enabled} error={mr.syncError} anchorRef={mr.anchorRef} onClose={mr.closeList}
             onSelect={(mrId) => { setDiffExpanded(false); setDetailOpen(false); void mr.select(mrId); }} onRefresh={mr.refresh}
             onConfigure={() => { mr.closeList(); setSettingsSection("gitlab"); setSettingsOpen(true); }} />
         </div>
@@ -7948,6 +7819,7 @@ export default function App() {
             themeMode={themeMode} setThemeMode={setThemeMode}
             language={language} setLanguage={changeLanguage}
             dailyCheck={dailyCheck} setDailyCheck={setDailyCheck}
+            mrNotifications={mrNotifications} onMrNotifications={changeMrNotifications}
             onRunCheckNow={() => void runUpdateCheck()}
             checkBusy={checkBusy} checkProgress={checkProgress} projectCount={projects.length}
             lanesProject={path ? { path, name: activeProject?.name ?? path.split("/").pop() ?? path,

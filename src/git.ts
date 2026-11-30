@@ -1036,10 +1036,10 @@ export async function githubCreateRepo(
 
 /** Create an empty project in the authenticated user's GitLab namespace. */
 export async function gitlabCreateRepo(
-  instanceUrl: string, token: string, name: string, isPrivate: boolean, description: string,
+  instanceUrl: string, name: string, isPrivate: boolean, description: string,
 ): Promise<CreatedRepo> {
   const r = await invoke<{ clone_url: string; html_url: string; full_name: string }>("gitlab_create_repo",
-    { instanceUrl, token, name, private: isPrivate, description });
+    { instanceUrl, name, private: isPrivate, description });
   return { cloneUrl: r.clone_url, htmlUrl: r.html_url, fullName: r.full_name };
 }
 

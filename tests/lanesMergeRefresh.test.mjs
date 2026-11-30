@@ -24,10 +24,10 @@ function harness(state, project = "team/repo") {
   const fetched = [], invalidated = [], cleared = [];
   let reloads = 0;
   const context = {
-    mr:{merge:async () => ({state, summary})}, mrConnection:{url:"https://gitlab.test", token:""},
+    mr:{merge:async () => ({state, summary})}, glabInstance:"https://gitlab.test",
     useCallback:fn => fn, path:"/repo", remotes:[remote], prUrl:remote.url, requestRepository,
     refreshedMerges:new Set(), currentRequest:{refresh() {}},
-    invoke:async (command, args) => fetched.push([command, args.path, args.remote]),
+    invoke:async (command, args) => fetched.push([command, args.path, args.remote, args.token]),
     refreshLaneRequest:(...args) => cleared.push(args),
     realCache:{current:{delete:p => invalidated.push(p)}}, activePathRef:{current:"/repo"}, setReloadTick:() => reloads++,
   };
@@ -39,7 +39,7 @@ test("detail merge updates the source badge, then reloads refs once for the revi
   const h = harness("merged");
   await h.context.merge({});
   await h.context.merge({});
-  assert.deepEqual(h.fetched, [["git_refresh_remote_branches","/repo","origin"]]);
+  assert.deepEqual(h.fetched, [["git_refresh_remote_branches","/repo","origin",null]]);
   assert.deepEqual(h.cleared, [["topic",7]]);
   assert.deepEqual(h.invalidated, ["/repo"]);
   assert.equal(h.reloads(), 1);

@@ -48,6 +48,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             merge_requests::mr_snapshot,
             merge_requests::mr_configure,
+            merge_requests::mr_set_notifications,
+            merge_requests::mr_test_notification,
+            merge_requests::mr_ack_notification,
             merge_requests::mr_visibility,
             merge_requests::mr_refresh,
             merge_requests::mr_mark_viewed,
@@ -64,6 +67,8 @@ pub fn run() {
             merge_requests::mr_update_participants,
             merge_requests::mr_open,
             glab::glab_account,
+            glab::glab_account_identity,
+            glab::glab_set_git_instance,
             git::push_request_branch,
             daily_check::daily_check_snapshot,
             daily_check::daily_check_configure,
