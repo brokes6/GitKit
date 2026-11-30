@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { lookupBranchRequest, type BranchRequestLookup, type PlatformProvider } from "./git";
+import { lookupBranchRequest, type BranchRequestLookup, type GhAccount, type PlatformProvider } from "./git";
 
 export interface RequestConnection {
   provider: PlatformProvider;
   instanceUrl: string;
   remoteUrl: string;
-  token: string;
+  ghAccount?: GhAccount;
   useGlab?: boolean;
 }
 

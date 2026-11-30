@@ -1,3 +1,4 @@
+import { ActionIcon } from "./ActionIcon";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import {
@@ -30,7 +31,7 @@ function measureDockSegments(buttons: HTMLButtonElement[]) {
 }
 
 export function Dock({ project, projects, model, demo, status, changes, current, laneIndex, onPick, onSelectProject, onOpenProject, onCloneProject,
-  readProjectStatus, onOpenChanges, changesOpen, onFetch, onPull, onPush, busy, moreActions, onOpenSettings, inbox,
+  readProjectStatus, onOpenChanges, changesOpen, onFetch, onPull, onPush, pushHint, onInspectPush, busy, moreActions, onOpenSettings, inbox,
   create, defaultBase, busyCreate, onOpenCreate, onCloseCreate, onSubmitCreate, existing }: LanesWorkspaceProps & {
   model: StackModel | null; current?: LaneBranch; laneIndex: (branch: string) => number; onPick: (b: string) => void;
   create: CreateRequest | null; defaultBase: string; busyCreate: boolean;
@@ -62,7 +63,7 @@ export function Dock({ project, projects, model, demo, status, changes, current,
   const createPresence = usePresence(createOpen, createRef);
   const shownCreate = useLastValue(createOpen ? create : null);
   const shownModel = useLastValue(createOpen ? model : null);
-  const inboxLabel = tx("合并请求");
+  const inboxLabel = tx("审阅收件箱");
   const inboxStatus = inbox
     ? !inbox.configured
       ? tx("未连接")
@@ -147,11 +148,11 @@ export function Dock({ project, projects, model, demo, status, changes, current,
       </div>}
 
       <div className="lk-dock-tools" role="group" aria-label={tx("同步")}>
-        <RoundButton label={tx("获取")} title={tx("获取远程更新，并快进可同步的本地分支")} onClick={busy ? undefined : onFetch} busy={busy === "fetch"} icon={<RefreshCw size={15} aria-hidden="true" />} />
-        <RoundButton label={tx("拉取")} onClick={busy ? undefined : onPull} busy={busy === "pull"} badge={behind || undefined}
-          icon={<Download size={15} aria-hidden="true" />} />
-        <RoundButton label={unpublished ? tx("发布分支") : tx("推送")} onClick={busy ? undefined : onPush} busy={busy === "push"}
-          badge={ahead || (unpublished ? "+" : undefined)} icon={<Upload size={15} aria-hidden="true" />} />
+        <RoundButton action="fetch" label={tx("获取")} title={tx("获取远程更新，并快进可同步的本地分支")} onClick={busy ? undefined : onFetch} busy={busy === "fetch"} icon={<ActionIcon action="fetch" />} />
+        <RoundButton action="pull" label={tx("拉取")} title={tx("将远程更新拉取到当前分支")} onClick={busy ? undefined : onPull} busy={busy === "pull"} badge={behind || undefined}
+          icon={<ActionIcon action="pull" />} />
+        <RoundButton action="push" onInspect={onInspectPush} title={pushHint ?? (unpublished ? tx("将当前分支发布到远程") : tx("将本地提交推送到远程分支"))} label={unpublished ? tx("发布分支") : tx("推送")} onClick={busy ? undefined : onPush} busy={busy === "push"}
+          badge={ahead || (unpublished ? "+" : undefined)} icon={<ActionIcon action="push" />} />
         {moreActions.length > 0 && <div className="lk-seg-wrap">
           <RoundButton label={tx("更多操作")} onClick={e => toggle("more", e.currentTarget)} active={menu === "more"}
             icon={<MoreHorizontal size={16} aria-hidden="true" />} />
@@ -228,10 +229,11 @@ function ProjectRows({ projects, activePath, activeCount, open, read, select }: 
   </div>;
 }
 
-function RoundButton({ label, title, icon, onClick, busy, badge, active }: {
-  label: string; title?: string; icon: ReactNode; onClick?: React.MouseEventHandler<HTMLButtonElement>; busy?: boolean; badge?: number | string; active?: boolean;
+function RoundButton({ label, title, action, icon, onClick, onInspect, busy, badge, active }: {
+  label: string; title?: string; action?: "fetch" | "pull" | "push"; onInspect?: () => void; icon: ReactNode; onClick?: React.MouseEventHandler<HTMLButtonElement>; busy?: boolean; badge?: number | string; active?: boolean;
 }) {
-  return <button type="button" className="lk-round" title={title ?? label} aria-expanded={active} aria-label={badge ? `${label} (${badge})` : label}
+  return <button type="button" className="lk-round" data-action={action} data-hint={action ? title : undefined} title={action ? undefined : title ?? label} aria-expanded={active} aria-label={badge ? `${label} (${badge})` : label}
+    aria-description={action === "push" ? title : undefined} onMouseEnter={onInspect} onFocus={onInspect}
     onClick={onClick} disabled={!onClick || busy} data-busy={busy || undefined} data-active={active || undefined}
     aria-busy={busy || undefined}>
     {busy ? <RefreshCw size={15} aria-hidden="true" className="lk-spin" /> : icon}

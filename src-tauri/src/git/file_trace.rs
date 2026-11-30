@@ -45,7 +45,7 @@ struct Change {
     binary: bool,
 }
 
-fn validate_hash(hash: &str) -> Result<(), String> {
+pub(super) fn validate_hash(hash: &str) -> Result<(), String> {
     if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("无效的提交哈希".into());
     }

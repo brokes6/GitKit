@@ -1,6 +1,7 @@
 // GitKit — Git backend. Shells out to the system `git` so that the user's
 // existing SSH keys, credentials and hooks are reused as-is.
 
+use crate::gh::GhAccount;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -19,6 +20,8 @@ pub mod project_overview;
 pub mod project_status;
 pub mod project_activity;
 pub mod file_trace;
+pub mod commit_coverage;
+pub mod push_info;
 mod platform_request;
 #[cfg(test)]
 mod platform_request_tests;
@@ -38,6 +41,7 @@ mod staging_tests;
 /// operations fail with "'git-lfs' was not found on your path" even though they
 /// work from a shell. Prepend the usual locations so the subprocess sees the
 /// same tools the user does.
+#[cfg(target_os = "macos")]
 pub(crate) fn augmented_path() -> String {
     let extras = [
         "/opt/homebrew/bin", // Homebrew (Apple Silicon)
@@ -53,6 +57,11 @@ pub(crate) fn augmented_path() -> String {
     let mut seen = std::collections::HashSet::new();
     parts.retain(|p| seen.insert(*p));
     parts.join(":")
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn augmented_path() -> String {
+    std::env::var("PATH").unwrap_or_default()
 }
 
 /// Build a `Command` that never flashes a console window on Windows. Every
@@ -88,39 +97,31 @@ fn run_git_nohooks(repo: &str, args: &[&str]) -> Result<String, String> {
 }
 
 /// True when a git error is the "git-lfs not installed" complaint printed by the
-/// LFS hooks. Used to retry the operation with hooks disabled.
+/// LFS hooks. Keep the hook failure visible to the user.
 fn is_lfs_missing(err: &str) -> bool {
     err.contains("git-lfs") && err.contains("not found")
 }
 
-/// Like `run_git` but, when a `token` is supplied, feeds it to any HTTP(S) auth
-/// prompt as `oauth2:<token>` via a one-shot credential helper. `GIT_TERMINAL_PROMPT=0`
-/// is always set so git fails fast instead of hanging on an interactive prompt
-/// (the token is passed through the environment, never on the argv).
-fn git_auth_command(repo: &str, args: &[&str], token: Option<&str>) -> Command {
+/// Use the connected CLI accounts for their respective HTTPS origins.
+fn git_auth_command(repo: &str, args: &[&str], gh_account: Option<&GhAccount>) -> Command {
     let mut cmd = command("git");
     cmd.arg("-C").arg(repo);
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.env("PATH", augmented_path());
-    configure_git_auth(&mut cmd, token);
+    configure_git_auth(&mut cmd, gh_account);
     cmd.args(args);
     cmd
 }
 
-fn configure_git_auth(cmd: &mut Command, token: Option<&str>) {
-    if let Some(tok) = token.filter(|s| !s.trim().is_empty()) {
-        cmd.env("GITKIT_GL_TOKEN", tok.trim());
-        // Clear inherited helpers, then supply ours (reads the token from env).
-        cmd.arg("-c").arg("credential.helper=");
-        cmd.arg("-c")
-            .arg("credential.helper=!f() { echo username=oauth2; echo \"password=$GITKIT_GL_TOKEN\"; }; f");
-    } else {
-        crate::glab::configure_git_helper(cmd);
+fn configure_git_auth(cmd: &mut Command, gh_account: Option<&GhAccount>) {
+    crate::glab::configure_git_helper(cmd);
+    if let Some(account) = gh_account {
+        account.configure_git(cmd);
     }
 }
 
-fn run_git_auth(repo: &str, args: &[&str], token: Option<&str>) -> Result<String, String> {
-    let mut cmd = git_auth_command(repo, args, token);
+fn run_git_auth(repo: &str, args: &[&str], gh_account: Option<&GhAccount>) -> Result<String, String> {
+    let mut cmd = git_auth_command(repo, args, gh_account);
     let out = cmd
         .output()
         .map_err(|e| format!("无法执行 git：{e}"))?;
@@ -452,16 +453,8 @@ fn linked_worktree_branches_with(run: impl Fn(&[&str]) -> Result<String, String>
 #[tauri::command]
 pub async fn git_branches(path: String) -> Result<Vec<BranchInfo>, String> {
     run_blocking(move || {
-    let fmt = "%(refname:short)\x1f%(objectname:short)\x1f%(upstream:short)\x1f%(HEAD)\x1f%(refname)\x1f%(objectname)";
-    let out = run_git(
-        &path,
-        &[
-            "for-each-ref",
-            &format!("--format={fmt}"),
-            "refs/heads",
-            "refs/remotes",
-        ],
-    )?;
+    let fmt = "--format=%(refname:short)%1f%(objectname:short)%1f%(upstream:short)%1f%(HEAD)%1f%(refname)%1f%(objectname)%1f%(upstream:track,nobracket)";
+    let out = project_overview::read_overview_refs(&path, fmt, &["refs/heads", "refs/remotes"])?;
     let worktrees = linked_worktree_branches(&path);
     let mut res = Vec::new();
     for line in out.lines() {
@@ -469,7 +462,7 @@ pub async fn git_branches(path: String) -> Result<Vec<BranchInfo>, String> {
             continue;
         }
         let f: Vec<&str> = line.split('\x1f').collect();
-        if f.len() < 6 {
+        if f.len() < 7 {
             continue;
         }
         // refname:short may include "heads/" when a tag has the same name.
@@ -486,24 +479,7 @@ pub async fn git_branches(path: String) -> Result<Vec<BranchInfo>, String> {
             Some(f[2].to_string())
         };
         let current = f[3] == "*";
-        let (mut ahead, mut behind) = (0u32, 0u32);
-        if let Some(up) = &upstream {
-            if let Ok(c) = run_git(
-                &path,
-                &[
-                    "rev-list",
-                    "--left-right",
-                    "--count",
-                    &format!("{}...{up}", f[4]),
-                ],
-            ) {
-                let nums: Vec<&str> = c.split_whitespace().collect();
-                if nums.len() == 2 {
-                    ahead = nums[0].parse().unwrap_or(0);
-                    behind = nums[1].parse().unwrap_or(0);
-                }
-            }
-        }
+        let (ahead, behind) = project_overview::parse_tracking_counts(f[6])?.unwrap_or_default();
         let worktree = if is_remote {
             None
         } else {
@@ -1597,14 +1573,20 @@ pub struct DepInfo {
 /// using the same augmented PATH the git subprocesses get so the result matches
 /// what the app can actually run.
 fn probe_dep(bin: &str, version_args: &[&str]) -> DepInfo {
-    let path = command("sh")
-        .env("PATH", augmented_path())
-        .arg("-c")
-        .arg(format!("command -v {bin}"))
+    #[cfg(not(windows))]
+    let mut locate = command("sh");
+    #[cfg(not(windows))]
+    locate.args(["-c", r#"command -v "$1""#, "sh", bin]);
+    #[cfg(windows)]
+    let mut locate = command("where.exe");
+    #[cfg(windows)]
+    locate.arg(bin);
+
+    let path = locate.env("PATH", augmented_path())
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or_default().trim().to_string())
         .unwrap_or_default();
     let version = command(bin)
         .env("PATH", augmented_path())
@@ -1613,7 +1595,7 @@ fn probe_dep(bin: &str, version_args: &[&str]) -> DepInfo {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or_default().trim().to_string())
         .unwrap_or_default();
     DepInfo {
         name: bin.to_string(),
@@ -1623,15 +1605,15 @@ fn probe_dep(bin: &str, version_args: &[&str]) -> DepInfo {
     }
 }
 
-/// Check the CLI dependencies GitKit shells out to (git, git-lfs). Reports whether
-/// each is on the app's PATH and its version, so the user can tell why LFS repos
-/// misbehave.
+/// Report the installed CLI tools visible to GitKit.
 #[tauri::command]
 pub async fn check_deps() -> Result<Vec<DepInfo>, String> {
     run_blocking(|| {
         Ok(vec![
             probe_dep("git", &["--version"]),
             probe_dep("git-lfs", &["version"]),
+            probe_dep("gh", &["--version"]),
+            probe_dep("glab", &["--version"]),
             probe_dep("ksdiff", &["--version"]),
         ])
     })
@@ -2047,8 +2029,7 @@ pub struct FetchSummary {
     pub dirty_skipped: bool,
 }
 
-/// Fetch all remotes (prune deleted remote branches). `token` (optional) is used
-/// for HTTP(S) auth against GitLab-style remotes. After fetching, every local
+/// Fetch all remotes (prune deleted remote branches). After fetching, every local
 /// branch that is strictly behind its upstream is fast-forwarded, so a plain
 /// 获取 leaves local in sync with the remote:
 ///   * diverged branches (any local-only commit) are never touched;
@@ -2058,7 +2039,7 @@ pub struct FetchSummary {
 pub async fn git_fetch(
     cancels: tauri::State<'_, CancelState>,
     path: String,
-    token: Option<String>,
+    gh_account: Option<GhAccount>,
     op_id: String,
     on_progress: tauri::ipc::Channel<GitProgress>,
 ) -> Result<FetchSummary, String> {
@@ -2068,7 +2049,7 @@ pub async fn git_fetch(
         run_git_streaming(
             &path,
             &["fetch", "--all", "--prune", "--progress"],
-            token.as_deref(),
+            gh_account.as_ref(),
             "获取中",
             &on_progress,
             &operation,
@@ -2187,7 +2168,7 @@ pub struct UpdateCheck {
 
 #[tauri::command]
 pub async fn git_refresh_remote_branches(
-    path: String, remote: String, expected_url: String, token: Option<String>,
+    path: String, remote: String, expected_url: String, gh_account: Option<GhAccount>,
 ) -> Result<(), String> {
     run_blocking(move || {
         let url = run_git(&path, &["remote", "get-url", "--", &remote])?;
@@ -2199,7 +2180,7 @@ pub async fn git_refresh_remote_branches(
             "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=20",
             "-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=15", "fetch", "--no-tags",
             "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "--prune",
-            "--", &expected_url, &refspec], token.as_deref())?;
+            "--", &expected_url, &refspec], gh_account.as_ref())?;
         Ok(())
     }).await
 }
@@ -2212,13 +2193,13 @@ pub async fn git_refresh_remote_branches(
 /// Runs unattended, so it fails fast instead of hanging: a stalled HTTP transfer
 /// aborts, and ssh neither prompts nor waits long on an unreachable host.
 #[tauri::command]
-pub async fn git_check_updates(path: String, token: Option<String>) -> Result<UpdateCheck, String> {
-    check_updates(path, token, None).await
+pub async fn git_check_updates(path: String, gh_account: Option<GhAccount>) -> Result<UpdateCheck, String> {
+    check_updates(path, gh_account, None).await
 }
 
 pub(crate) async fn check_updates(
     path: String,
-    token: Option<String>,
+    gh_account: Option<GhAccount>,
     operation: Option<(CancelState, String)>,
 ) -> Result<UpdateCheck, String> {
     run_blocking(move || {
@@ -2228,7 +2209,7 @@ pub(crate) async fn check_updates(
         cmd.env("GIT_TERMINAL_PROMPT", "0");
         cmd.env("PATH", augmented_path());
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15");
-        configure_git_auth(&mut cmd, token.as_deref());
+        configure_git_auth(&mut cmd, gh_account.as_ref());
         cmd.args([
                 "-c",
                 "http.lowSpeedLimit=1000",
@@ -2339,19 +2320,19 @@ pub async fn git_checkout_sync(path: String, branch: String, hash: String) -> Re
 pub async fn git_pull(
     cancels: tauri::State<'_, CancelState>,
     path: String,
-    token: Option<String>,
+    gh_account: Option<GhAccount>,
     op_id: String,
     on_progress: tauri::ipc::Channel<GitProgress>,
 ) -> Result<(), String> {
     let operation = cancels.begin(op_id)?;
     run_blocking(move || {
         // Disable hooks (LFS post-merge/checkout) so a missing git-lfs can't fail a
-        // pull that otherwise succeeds; auth token still passes through. Streamed so
+        // pull that otherwise succeeds. Stream progress so
         // the UI shows the fetch phase's progress and can be cancelled.
         run_git_streaming(
             &path,
             &["-c", "core.hooksPath=/dev/null", "pull", "--progress"],
-            token.as_deref(),
+            gh_account.as_ref(),
             "拉取中",
             &on_progress,
             &operation,
@@ -2365,7 +2346,7 @@ pub async fn git_pull(
 #[tauri::command]
 pub async fn push_request_branch(
     path: String, remote: String, remote_url: String, source: String,
-    expected_head: String, token: Option<String>,
+    expected_head: String, gh_account: Option<GhAccount>,
 ) -> Result<(), String> {
     run_blocking(move || {
         run_git(&path, &["check-ref-format", &format!("refs/heads/{source}")])?;
@@ -2379,44 +2360,25 @@ pub async fn push_request_branch(
             return Err("来源分支已变化，请重新检查后推送".into());
         }
         let refspec = format!("{expected_head}:refs/heads/{source}");
-        run_git_auth(&path, &["push", "--no-follow-tags", "--", &remote, &refspec], token.as_deref())?;
+        run_git_auth(&path, &["push", "--no-follow-tags", "--", &remote, &refspec], gh_account.as_ref())?;
         Ok(())
     }).await
 }
 
 /// Push the current branch. Sets the upstream automatically if it has none.
 #[tauri::command]
-pub async fn git_push(path: String, token: Option<String>) -> Result<(), String> {
+pub async fn git_push(path: String, gh_account: Option<GhAccount>) -> Result<(), String> {
     run_blocking(move || {
-        let tok = token.as_deref();
-        // Push with the given args, keeping hooks so a working git-lfs uploads its
-        // objects via the pre-push hook. If that hook fails only because git-lfs
-        // isn't installed (it *aborts* the push, unlike post-* hooks), retry once
-        // with hooks disabled so the push still lands — LFS objects can't be
-        // uploaded without git-lfs anyway.
-        let push = |args: &[&str]| -> Result<(), String> {
-            match run_git_auth(&path, args, tok) {
-                Ok(_) => Ok(()),
-                Err(e) if is_lfs_missing(&e) => {
-                    let mut a: Vec<&str> = vec!["-c", "core.hooksPath=/dev/null"];
-                    a.extend_from_slice(args);
-                    run_git_auth(&path, &a, tok).map(|_| ())
-                }
-                Err(e) => Err(e),
+        let account = gh_account.as_ref();
+        let push = |args: &[&str]| run_git_auth(&path, args, account).map(|_| ());
+        let result = match push(&["push"]) {
+            Err(e) if !is_lfs_missing(&e) && (e.contains("has no upstream") || e.contains("set-upstream")) => {
+                let branch = run_git(&path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+                push(&["push", "--set-upstream", "origin", branch.trim()])
             }
+            result => result,
         };
-        match push(&["push"]) {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                if e.contains("has no upstream") || e.contains("set-upstream") || e.contains("--set-upstream") {
-                    let branch = run_git(&path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-                    let branch = branch.trim().to_string();
-                    push(&["push", "--set-upstream", "origin", &branch])
-                } else {
-                    Err(e)
-                }
-            }
-        }
+        result.map_err(|e| if is_lfs_missing(&e) { format!("请安装 Git LFS 后重新推送：{e}") } else { e })
     })
     .await
 }
@@ -2484,7 +2446,7 @@ pub async fn git_force_push_target(path: String) -> Result<ForcePushTarget, Stri
     }).await
 }
 
-fn force_push_preview_inner(path: &str, token: Option<&str>) -> Result<ForcePushPreview, String> {
+fn force_push_preview_inner(path: &str, gh_account: Option<&GhAccount>) -> Result<ForcePushPreview, String> {
     let (remote, branch, remote_ref) = force_push_target(path)?;
     let remote_url = run_git(path, &["remote", "get-url", "--push", &remote])
         .ok().and_then(|url| remote_web_url(&url));
@@ -2493,7 +2455,7 @@ fn force_push_preview_inner(path: &str, token: Option<&str>) -> Result<ForcePush
     let refspec = format!("+{remote_ref}:{tracking_ref}");
     // Fetch only this remote-tracking ref. git_fetch also syncs local branches,
     // which would make a force-push confirmation change the working repository.
-    run_git_auth(path, &["fetch", "--no-tags", &remote, &refspec], token)?;
+    run_git_auth(path, &["fetch", "--no-tags", &remote, &refspec], gh_account)?;
     let local_head = run_git(path, &["rev-parse", "HEAD"])?.trim().to_string();
     let remote_head = run_git(path, &["rev-parse", &tracking_ref])?.trim().to_string();
     let counts = run_git(path, &["rev-list", "--left-right", "--count", &format!("{local_head}...{remote_head}")])?;
@@ -2512,12 +2474,12 @@ fn force_push_preview_inner(path: &str, token: Option<&str>) -> Result<ForcePush
 }
 
 #[tauri::command]
-pub async fn git_force_push_preview(path: String, token: Option<String>) -> Result<ForcePushPreview, String> {
-    run_blocking(move || force_push_preview_inner(&path, token.as_deref())).await
+pub async fn git_force_push_preview(path: String, gh_account: Option<GhAccount>) -> Result<ForcePushPreview, String> {
+    run_blocking(move || force_push_preview_inner(&path, gh_account.as_ref())).await
 }
 
 fn force_push_inner(
-    path: &str, token: Option<&str>, expected_remote: &str, expected_branch: &str,
+    path: &str, gh_account: Option<&GhAccount>, expected_remote: &str, expected_branch: &str,
     expected_remote_branch: &str,
     expected_local_head: &str, expected_remote_head: &str,
 ) -> Result<String, String> {
@@ -2549,18 +2511,18 @@ fn force_push_inner(
     run_git(path, &["update-ref", &backup_ref, expected_remote_head])?;
     let lease = format!("--force-with-lease={remote_ref}:{expected_remote_head}");
     let target = format!("{expected_local_head}:{remote_ref}");
-    run_git_auth(path, &["push", "--no-follow-tags", &lease, &remote, &target], token)?;
+    run_git_auth(path, &["push", "--no-follow-tags", &lease, &remote, &target], gh_account)?;
     Ok(backup_ref)
 }
 
 #[tauri::command]
 pub async fn git_force_push(
-    path: String, token: Option<String>, expected_remote: String, expected_branch: String,
+    path: String, gh_account: Option<GhAccount>, expected_remote: String, expected_branch: String,
     expected_remote_branch: String,
     expected_local_head: String, expected_remote_head: String,
 ) -> Result<String, String> {
     run_blocking(move || force_push_inner(
-        &path, token.as_deref(), &expected_remote, &expected_branch,
+        &path, gh_account.as_ref(), &expected_remote, &expected_branch,
         &expected_remote_branch,
         &expected_local_head, &expected_remote_head,
     )).await
@@ -2747,13 +2709,13 @@ pub async fn git_create_tag(path: String, name: String, message: String) -> Resu
 
 /// Push a single tag to `origin`.
 #[tauri::command]
-pub async fn git_push_tag(path: String, name: String, token: Option<String>) -> Result<(), String> {
+pub async fn git_push_tag(path: String, name: String, gh_account: Option<GhAccount>) -> Result<(), String> {
     run_blocking(move || {
         let n = name.trim();
         if n.is_empty() {
             return Err("标签名不能为空".into());
         }
-        run_git_auth(&path, &["push", "origin", n], token.as_deref()).map(|_| ())
+        run_git_auth(&path, &["push", "origin", n], gh_account.as_ref()).map(|_| ())
     })
     .await
 }
@@ -2839,6 +2801,7 @@ mod stash_identity_tests {
 
 #[derive(Serialize)]
 pub struct StashEntry {
+    hash: String,
     index: usize,
     message: String,
     branch: String,
@@ -2850,17 +2813,18 @@ pub struct StashEntry {
 pub async fn git_stash_list(path: String) -> Result<Vec<StashEntry>, String> {
     run_blocking(move || {
         // %gs = reflog subject ("On <branch>: <msg>"), %cr = relative date. \x1f field sep.
-        let out = run_git(&path, &["stash", "list", "--format=%gs%x1f%cr"])?;
+        let out = run_git(&path, &["stash", "list", "--format=%H%x1f%gs%x1f%cr"])?;
         let mut list = Vec::new();
         for (i, line) in out.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
             }
             let mut parts = line.split('\u{1f}');
+            let hash = parts.next().unwrap_or("").to_string();
             let raw = parts.next().unwrap_or("");
             let date = parts.next().unwrap_or("").to_string();
             let (branch, message) = split_stash_subject(raw);
-            list.push(StashEntry { index: i, message, branch, date });
+            list.push(StashEntry { hash, index: i, message, branch, date });
         }
         Ok(list)
     })
@@ -2934,12 +2898,23 @@ pub async fn git_merge_preview(
     .await
 }
 
+fn verified_stash_ref(path: &str, index: usize, expected: &str) -> Result<String, String> {
+    file_trace::validate_hash(expected)?;
+    let entry = format!("stash@{{{index}}}");
+    let current = run_git(path, &["rev-parse", "--verify", &entry]);
+    if current.as_deref().map(str::trim) != Ok(expected) {
+        return Err("储藏列表已变化，请刷新后重新选择".into());
+    }
+    Ok(entry)
+}
+
 /// Apply a stash entry to the working tree (keeps the entry in the stash list).
 #[tauri::command]
-pub async fn git_stash_apply(path: String, index: usize) -> Result<(), String> {
+pub async fn git_stash_apply(path: String, index: usize, expected: String) -> Result<(), String> {
     run_blocking(move || with_staging_lock(&path, || {
         local_merge::ensure_no_operation(&path)?;
-        run_git(&path, &["stash", "apply", &format!("stash@{{{index}}}")])?;
+        verified_stash_ref(&path, index, &expected)?;
+        run_git(&path, &["stash", "apply", &expected])?;
         Ok(())
     }))
     .await
@@ -2947,23 +2922,24 @@ pub async fn git_stash_apply(path: String, index: usize) -> Result<(), String> {
 
 /// Delete a stash entry.
 #[tauri::command]
-pub async fn git_stash_drop(path: String, index: usize) -> Result<(), String> {
-    run_blocking(move || {
-        run_git(&path, &["stash", "drop", &format!("stash@{{{index}}}")])?;
+pub async fn git_stash_drop(path: String, index: usize, expected: String) -> Result<(), String> {
+    run_blocking(move || with_staging_lock(&path, || {
+        let entry = verified_stash_ref(&path, index, &expected)?;
+        run_git(&path, &["stash", "drop", &entry])?;
         Ok(())
-    })
+    }))
     .await
 }
 
 /// Files changed in a stash — diffed against its base commit (first parent), which
 /// sidesteps the multi-parent merge-commit quirks of `git show` on a stash.
 #[tauri::command]
-pub async fn git_stash_files(path: String, index: usize) -> Result<Vec<FileStat>, String> {
+pub async fn git_stash_files(path: String, hash: String) -> Result<Vec<FileStat>, String> {
     run_blocking(move || {
-        let base = format!("stash@{{{index}}}^1");
-        let stash = format!("stash@{{{index}}}");
-        let numstat = run_git(&path, &["diff", "--numstat", "-M", "-z", &base, &stash])?;
-        let names = run_git(&path, &["diff", "--name-status", "-M", "-z", &base, &stash])?;
+        file_trace::validate_hash(&hash)?;
+        let base = format!("{hash}^1");
+        let numstat = run_git(&path, &["diff", "--numstat", "-M", "-z", &base, &hash])?;
+        let names = run_git(&path, &["diff", "--name-status", "-M", "-z", &base, &hash])?;
         Ok(parse_diff_files(&numstat, &names))
     })
     .await
@@ -2971,11 +2947,11 @@ pub async fn git_stash_files(path: String, index: usize) -> Result<Vec<FileStat>
 
 /// Diff of a single file within a stash (against the stash's base commit).
 #[tauri::command]
-pub async fn git_stash_file_diff(path: String, index: usize, file: String) -> Result<String, String> {
+pub async fn git_stash_file_diff(path: String, hash: String, file: String) -> Result<String, String> {
     run_blocking(move || {
-        let base = format!("stash@{{{index}}}^1");
-        let stash = format!("stash@{{{index}}}");
-        run_git(&path, &["diff", "-M", &base, &stash, "--", &file])
+        file_trace::validate_hash(&hash)?;
+        let base = format!("{hash}^1");
+        run_git(&path, &["diff", "-M", &base, &hash, "--", &file])
     })
     .await
 }
@@ -3234,9 +3210,9 @@ mod gitlab_token_tests {
 
 fn github_api_base(url: &str) -> String {
     let base = url.trim().trim_end_matches('/');
-    if base.is_empty() || base.ends_with("github.com") {
+    if base.is_empty() || base == "https://github.com" {
         "https://api.github.com".to_string()
-    } else if base.contains("api.github.com") {
+    } else if base == "https://api.github.com" {
         base.to_string()
     } else {
         format!("{}/api/v3", base)
@@ -3393,7 +3369,7 @@ mod provider_token_settings_tests {
 
 /// Convert the common Git remote forms into a credential-free repository web
 /// URL. Supports HTTPS, ssh://, git://, and scp-style SSH remotes.
-fn remote_web_url(remote: &str) -> Option<String> {
+pub(crate) fn remote_web_url(remote: &str) -> Option<String> {
     fn build(host: &str, path: &str, keep_port: bool) -> Option<String> {
         let host = host.rsplit('@').next()?.trim();
         let host = if keep_port {
@@ -3485,13 +3461,16 @@ pub async fn lookup_branch_request(
     provider: String,
     instance_url: String,
     remote_url: String,
-    token: Option<String>,
+    gh_account: Option<GhAccount>,
     source: String,
     use_glab: Option<bool>,
 ) -> Result<platform_request::BranchRequestLookup, String> {
     let target = platform_request::resolve_target(&provider, &instance_url, &remote_url)?;
     let client = platform_request::http_client()?;
-    let token = token.unwrap_or_default();
+    let token = match gh_account {
+        Some(account) if provider == "github" => account.credential(&instance_url).await?,
+        _ => String::new(),
+    };
     platform_request::lookup(&platform_transport(&client, &token, use_glab), &target, &source).await
 }
 
@@ -3502,7 +3481,7 @@ pub async fn create_pull_request(
     provider: String,     // "gitlab" | "github"
     instance_url: String, // configured instance root (may be empty for github.com)
     remote_url: String,   // origin URL, to parse the project path
-    token: Option<String>,
+    gh_account: Option<GhAccount>,
     source: String,
     target: String,
     title: String,
@@ -3511,7 +3490,10 @@ pub async fn create_pull_request(
 ) -> Result<platform_request::PlatformRequest, String> {
     let repo = platform_request::resolve_target(&provider, &instance_url, &remote_url)?;
     let client = platform_request::http_client()?;
-    let token = token.unwrap_or_default();
+    let token = match gh_account {
+        Some(account) if provider == "github" => account.credential(&instance_url).await?,
+        _ => String::new(),
+    };
     platform_request::create(
         &platform_transport(&client, &token, use_glab),
         &repo,
@@ -3547,7 +3529,7 @@ pub struct CreatedRepo {
 #[tauri::command]
 pub async fn github_create_repo(
     instance_url: String,
-    token: String,
+    gh_account: GhAccount,
     name: String,
     private: bool,
     description: String,
@@ -3556,9 +3538,7 @@ pub async fn github_create_repo(
     if name.is_empty() {
         return Err("仓库名称不能为空".into());
     }
-    if token.trim().is_empty() {
-        return Err("请先配置访问令牌".into());
-    }
+    let token = gh_account.credential(&instance_url).await?;
     let endpoint = format!("{}/user/repos", github_api_base(&instance_url));
     let body = serde_json::json!({
         "name": name,
@@ -3567,12 +3547,14 @@ pub async fn github_create_repo(
         "auto_init": false,
     });
     let client = crate::network::client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
     let resp = client
         .post(&endpoint)
-        .header("Authorization", format!("Bearer {}", token.trim()))
+        .bearer_auth(&token)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", "GitKit")
         .json(&body)
@@ -3588,7 +3570,7 @@ pub async fn github_create_repo(
             full_name: v.get("full_name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         })
     } else if status.as_u16() == 401 {
-        Err("认证失败：令牌无效或权限不足（需 repo 权限）".into())
+        Err("请检查 gh 登录状态和网络连接".into())
     } else {
         let msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("创建失败");
         // 422 usually carries a more specific reason (e.g. name already exists).
@@ -3734,7 +3716,7 @@ pub struct GitProgress {
 fn run_git_streaming(
     repo: &str,
     args: &[&str],
-    token: Option<&str>,
+    gh_account: Option<&GhAccount>,
     fallback_phase: &str,
     on_progress: &tauri::ipc::Channel<GitProgress>,
     operation: &GitOperation,
@@ -3750,7 +3732,7 @@ fn run_git_streaming(
             });
         }
     };
-    let (status, _, errors) = operation.run(git_auth_command(repo, args, token), |bytes| {
+    let (status, _, errors) = operation.run(git_auth_command(repo, args, gh_account), |bytes| {
         for &byte in bytes {
             if byte == b'\r' || byte == b'\n' {
                 emit(&buf);
@@ -3790,6 +3772,7 @@ pub async fn git_clone(
     url: String,
     dest: String,
     token: Option<String>,
+    gh_account: Option<GhAccount>,
     on_progress: tauri::ipc::Channel<CloneProgress>,
 ) -> Result<String, String> {
     run_blocking(move || {
@@ -3810,7 +3793,14 @@ pub async fn git_clone(
         let mut cmd = command("git");
         cmd.env("GIT_TERMINAL_PROMPT", "0");
         cmd.env("PATH", augmented_path());
-        configure_git_auth(&mut cmd, token.as_deref());
+        configure_git_auth(&mut cmd, gh_account.as_ref());
+        if gh_account.is_none() {
+            if let Some(token) = token.filter(|t| !t.is_empty()) {
+                cmd.env("GITKIT_GL_TOKEN", token);
+                cmd.arg("-c").arg("credential.helper=").arg("-c")
+                    .arg(r#"credential.helper=!f() { echo username=oauth2; echo "password=$GITKIT_GL_TOKEN"; }; f"#);
+            }
+        }
         cmd.args(["clone", "--progress", &url, &target_str]);
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::piped());

@@ -239,3 +239,36 @@ fn request_branch_push_pins_source_and_destination() {
     push(remote.path(), &head).unwrap();
     assert_eq!(run_git(remote.path(), &["rev-parse", "refs/heads/topic"]).unwrap().trim(), head);
 }
+
+#[test]
+fn commit_coverage_checks_ancestry_equivalent_changes_and_scan_boundaries() {
+    use super::commit_coverage::Coverage;
+    let repo = ProjectFolder::new();
+    let git = |args: &[&str]| run_git(repo.path(), args).unwrap().trim().to_owned();
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    git(&["config", "commit.gpgSign", "false"]);
+    git(&["config", "core.hooksPath", "/dev/null"]);
+    git(&["commit", "--allow-empty", "-m", "base"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    std::fs::write(repo.0.join("fix.txt"), "fixed\n").unwrap();
+    git(&["add", "fix.txt"]);
+    git(&["commit", "-m", "fix"]);
+    let fix = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-b", "release", &base]);
+    git(&["cherry-pick", &fix]);
+    git(&["commit", "--amend", "-m", "backport with another title"]);
+    let backport = git(&["rev-parse", "HEAD"]);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let check = |hash: &str, tips| runtime.block_on(commit_coverage::git_commit_coverage(repo.path().into(), hash.into(), tips)).unwrap();
+    let rows = check(&fix, vec![fix.clone(), backport.clone(), base.clone(), String::new()]);
+    assert_eq!(rows[0], Coverage::Contains);
+    assert_eq!(rows[1], Coverage::Equivalent { hash: backport });
+    assert_eq!(rows[2], Coverage::Unmatched { searched: 1 });
+    assert!(matches!(rows[3], Coverage::Unavailable { .. }));
+    git(&["checkout", "main"]);
+    git(&["merge", "--no-ff", "release", "-m", "merged"]);
+    let merge = git(&["rev-parse", "HEAD"]);
+    assert_eq!(check(&merge, vec![fix]), vec![Coverage::AncestryOnly]);
+}

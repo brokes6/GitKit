@@ -5,7 +5,9 @@ import "@fontsource-variable/manrope/wght.css";
 import "@fontsource-variable/sora/wght.css";
 import "./styles/index.css";
 import { disableAutoText } from "./disableAutoText.ts";
+import { migrateGithubAccounts } from "./githubCli";
 
+if (isTauri()) migrateGithubAccounts(localStorage);
 disableAutoText();
 
 // The native host supplies Git data. A plain browser uses the demo repository.

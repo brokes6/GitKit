@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
-import { ArrowRight, FileText, GitBranchPlus, GitPullRequestArrow, Undo2 } from "lucide-react";
+import { ArrowRight, FileText, GitBranchPlus, GitPullRequestArrow, ArrowRightLeft } from "lucide-react";
 import { LaneContextMenu } from "./LaneContextMenu";
 import { CommitPreview } from "./CommitPreview";
 import { branchColor } from "../git";
@@ -442,12 +442,12 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
         label: tx("从这个提交新建分支…"), icon: <GitBranchPlus size={14} />,
         onClick: () => setCreate({ base: target.lane, commit: { hash: commit.hash, short: commit.short, message: commit.message } }),
       });
-      const host = props.commitMenu?.(target.hash, target.lane) ?? [];
+      const host = props.commitMenu?.(target.hash, target.lane, views.map(view => view.branch)) ?? [];
       if (host.length) items.push("sep", ...host);
     } else {
       const { branch, slotKey } = target;
       const view = views.find((v) => v.id === branch);
-      if (branch !== current) items.push({ label: tx("切换到此分支"), icon: <Undo2 size={14} />, onClick: () => props.onCheckout(branch) });
+      if (branch !== current) items.push({ label: tx("切换到此分支"), icon: <ArrowRightLeft size={14} />, onClick: () => props.onCheckout(branch) });
       items.push({ label: tf("基于 {0} 新建分支…", branch), icon: <GitBranchPlus size={14} />, onClick: () => setCreate({ base: branch, slotKey }) });
       if (props.onCreateRequest && view && !view.isTrunk) {
         items.push({ label: props.createRequestLabel ?? tx("创建合并请求"), icon: <GitPullRequestArrow size={14} />,

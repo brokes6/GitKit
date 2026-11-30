@@ -83,6 +83,8 @@ export interface LanesWorkspaceProps {
   onCheckout: (branch: string) => void;
   onFetch?: () => void;
   onPull?: () => void;
+  pushHint?: string;
+  onInspectPush?: () => void;
   onPush?: () => void;
   /** Toggle the changes drawer; with a path, open it (if needed) on that file. */
   onOpenChanges: (path?: string) => void;
@@ -107,7 +109,7 @@ export interface LanesWorkspaceProps {
    */
   onDropRequest?: (source: string, target: string) => void;
   /** Host items for a commit row's right-click menu (cherry-pick, copy…). */
-  commitMenu?: (hash: string, lane: string) => LaneMenuItem[];
+  commitMenu?: (hash: string, lane: string, visible: LaneBranch[]) => LaneMenuItem[];
   /** Host items for a branch's right-click menu (rename, delete, copy…). */
   branchMenu?: (branch: string) => LaneMenuItem[];
   /** Wording for creating a request on this remote ("创建合并请求" / "创建拉取请求"). */

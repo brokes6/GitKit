@@ -725,3 +725,45 @@ fn local_ignore_honors_literal_paths_and_codegraph_negation() {
     assert!(repo.git(&["status", "--porcelain", "-uall"]).is_empty());
     assert!(repo.0.join(".codegraph/.gitignore").is_file());
 }
+
+#[test]
+fn inspected_stash_keeps_its_diff_and_rejects_actions_after_an_external_insert() {
+    let repo = StagingRepo::new(true);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    repo.write("file.txt", "original stash\n");
+    repo.git(&["add", "file.txt"]);
+    repo.git(&["stash", "push", "-m", "A"]);
+    let hash = runtime.block_on(git_stash_list(repo.path().into())).unwrap()[0].hash.clone();
+
+    repo.write("other.txt", "new stash\n");
+    repo.git(&["add", "other.txt"]);
+    repo.git(&["stash", "push", "-m", "B"]);
+    let path = repo.path().to_string();
+    let files = runtime.block_on(git_stash_files(path.clone(), hash.clone())).unwrap();
+    assert_eq!(files[0].path, "file.txt");
+    assert!(runtime.block_on(git_stash_apply(path.clone(), 0, hash.clone())).is_err());
+    assert!(runtime.block_on(git_stash_drop(path.clone(), 0, hash.clone())).is_err());
+    assert_eq!(repo.git(&["stash", "list"]).lines().count(), 2);
+    runtime.block_on(git_stash_apply(path.clone(), 1, hash.clone())).unwrap();
+    assert_eq!(std::fs::read_to_string(repo.0.join("file.txt")).unwrap(), "original stash\n");
+    runtime.block_on(git_stash_drop(path, 1, hash)).unwrap();
+    assert!(repo.git(&["stash", "list"]).trim_end().ends_with("B"));
+}
+
+#[cfg(unix)]
+#[test]
+fn first_push_honors_a_failing_lfs_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = StagingRepo::new(true);
+    let remote = StagingRepo::new(false);
+    remote.git(&["config", "core.bare", "true"]);
+    repo.git(&["remote", "add", "origin", remote.path()]);
+    repo.git(&["config", "core.hooksPath", ".git/hooks"]);
+    let hook = repo.0.join(".git/hooks/pre-push");
+    std::fs::write(&hook, "#!/bin/sh\necho 'git-lfs not found' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let error = runtime.block_on(git_push(repo.path().into(), None)).unwrap_err();
+    assert!(error.contains("请安装 Git LFS"));
+    assert!(remote.git(&["for-each-ref", "refs/heads"]).is_empty());
+}

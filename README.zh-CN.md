@@ -16,7 +16,7 @@
   <a href="RELEASE.md">发布指南</a>
 </p>
 
-GitKit 基于 **Tauri v2、Rust、React 和 TypeScript** 构建。后端调用系统 `git`，可以使用已有的 SSH key 和 Git 凭证管理器；GitHub、GitLab 的平台操作需要另外配置账号或 Token。界面支持英语和简体中文。
+GitKit 基于 **Tauri v2、Rust、React 和 TypeScript** 构建。后端调用系统 `git`，可以使用已有的 SSH key 和 Git 凭证管理器；GitHub、GitLab 的平台操作通过设置关联对应的 CLI 登录账号。界面支持英语和简体中文。
 
 ![GitKit 工作区，包含仓库、分支、提交历史和状态栏](docs/screenshots/main-history-graph.jpg)
 
@@ -52,20 +52,17 @@ GitKit 基于 **Tauri v2、Rust、React 和 TypeScript** 构建。后端调用�
 
 ### 账号与桌面偏好
 
-- 配置多个 GitHub 账号，包括 GitHub Enterprise，以及自建 GitLab 集成。平台提供相关信息时，可查看 Token 有效期和权限。
-- 点击**管理 Token**，在浏览器中打开平台的令牌设置页。GitHub 根据令牌类型和配置的公共或 Enterprise 实例跳转，GitLab 使用你填写的实例地址。
-- 在本次应用会话中重新打开账号设置，会复用五分钟内成功读取的 Token 资料；超过复用时间后，在后台更新期间仍显示上次内容。可手动刷新获取当前信息，保存新实例地址或 Token 后会读取对应资料。
+- 在**设置 → GitHub 集成**中关联 GitHub 或 GitHub Enterprise 账号。确认实例后，按提示通过浏览器登录 GitHub CLI（`gh`），再选择要关联的账号。每个项目可以记住自己的账号。
+- 在**设置 → GitLab 集成**中通过 GitLab CLI（`glab`）关联实例。
 - 创建 GitHub PR 或 GitLab MR 前预览合并冲突；本地仓库没有 remote 时，可创建 GitHub 或 GitLab 仓库并连接。尚无提交时，先在本地提交文件，再推送。
 - 在英语和简体中文之间切换，选择六套配色，以及亮色、暗色或跟随系统的外观。
 - 保存多套提交者身份及项目级选择，无须改动全局 Git 身份配置。应用还能记住窗口位置与尺寸、适配减少动态效果偏好、检测 Git / Git LFS 依赖，并支持签名校验的应用内更新。
 
 ## 界面预览
 
-以下截图从当前源码运行的 Tauri 开发窗口拍摄，展示 GitKit 与本地演示仓库。界面使用简体中文，Token 表单无真实凭据，可以在 **设置 → 语言** 切换应用语言。
+以下截图从当前源码运行的 Tauri 开发窗口拍摄，展示 GitKit 与本地演示仓库。界面使用简体中文，可以在 **设置 → 语言** 切换应用语言。
 
-| 工作台提交活动 | GitHub Token 设置 |
-| --- | --- |
-| ![工作台的紧凑项目状态列表与本地提交活动](docs/screenshots/workbench-activity.jpg) | ![无真实凭据的 GitHub Token 表单与令牌管理页入口](docs/screenshots/settings-github-token.jpg) |
+![工作台的紧凑项目状态列表与本地提交活动](docs/screenshots/workbench-activity.jpg)
 
 | 撤回提交 | 合并预览 |
 | --- | --- |
@@ -127,7 +124,7 @@ npm run tauri build
 - 逐行归属仅预览支持的文本文件的前 2,000 行。
 - 提交搜索只覆盖当前已加载的历史（最多 400 条提交），最多展示 80 条匹配结果；提交活动日历单独读取最近 12 个月的历史，不受此限制。
 - 提交活动只统计本地可达历史，排除储藏和仅保存在 reflog 中的提交。已知远程历史取决于上次 fetch，日历不代表 GitHub 账号贡献图。
-- 平台 Token 当前保存在本机 WebView 的 `localStorage`，尚未迁移到系统钥匙串。请只授予所需权限。
+- GitHub 和 GitLab 的登录凭据由各自的 CLI 管理。旧版通过 Token 添加的 GitHub 账号需要重新关联一次，原有项目选择会保留。
 - 后台检查在应用运行期间执行。休眠会中断正在进行的检查，应用会在唤醒后或之后启动时补查符合条件的日期。
 
 ## 许可证

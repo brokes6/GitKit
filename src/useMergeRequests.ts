@@ -552,6 +552,7 @@ export function useMergeRequests({ url, credentialRevision, language }: {
     setListState({key,open:false});
   };
   return {...value,error:value.error || value.syncError,enabled,listOpen,anchorRef,select,refresh,onTabChange,reviewLatest,downloadDiff,createDiffComment,participantCandidates,updateParticipants,merge,close,approve,commitMessages,openExternal,backWorkspace,
+    openList:()=>setListState({key,open:true}),
     toggleList:()=>setListState({key,open:!listOpen}),closeList:()=>setListState({key,open:false}),
     backList:()=>{ backWorkspace(); setListState({key,open:true}); }};
 }

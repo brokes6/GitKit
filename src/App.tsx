@@ -14,9 +14,7 @@ import { useExitPresence, useOutsideMenuPress } from "./menuPresence";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
-import { GITHUB_CAPABILITIES, GITHUB_TOKEN_KINDS, githubCapability, githubTokenExpiry, validGithubUrl } from "./githubToken";
-import type { GithubTokenInfo } from "./githubToken";
-import { createTokenInfoCache } from "./tokenInfoCache";
+import { ghLoginCommand, loadGithubAccounts, readGithubAccounts, saveGithubAccounts, type GithubAccount } from "./githubCli";
 import { DAILY_CHECK_DEFAULT, nextCheckLabel, shouldPresentCheck, validCheckTime } from "./dailyCheck";
 import type { DailyCheck, CheckProgress, CheckSnapshot, CheckResult } from "./dailyCheck";
 import {
@@ -24,19 +22,19 @@ import {
   Layers, ChevronRight, ChevronDown, Copy, Check, GitCommit, FileText, Info,
   Moon, Sun, Monitor, Plus, Minus, X, FolderOpen, ArrowRight,
   EyeOff, Eye, Folder, AlertCircle, AlertTriangle, Cloud, GitBranchPlus, ChevronLeft,
-  Trash2, Users, Github, Sparkles, Languages, RotateCcw, TerminalSquare,
+  Trash2, Users, Bell, Github, Sparkles, Languages, RotateCcw, TerminalSquare,
   Tag as TagIcon, Square, DownloadCloud, Pencil, FolderGit2, Search, MoreHorizontal,
   ArrowDown, ArrowUp, ExternalLink, Maximize2, History, ChevronsUpDown, MessageSquare, Columns3,
 } from "lucide-react";
 import {
-  loadProjectStatusSummary, invoke, pickRepoFolder, openRepo, initRepo, loadBranches, loadRemotes, loadHistory,
+  loadProjectStatusSummary, readPushInfo, invoke, pickRepoFolder, openRepo, initRepo, loadBranches, loadRemotes, loadHistory,
   loadWorkingStatus, ignoreUntracked, stageFiles, unstageFiles, loadCommitFiles, commitFileDiff, workingFileDiff, filePreview,
   attributeBranches, hasChanges, checkoutBranch, stashPush, stashApply, stashDrop, stashFiles, stashFileDiff, cherryPick, cherryPickPreflight,
-  createBranch, undoBranchCreation, type BranchCreation, deleteBranch, renameBranch, removeWorktree, checkoutSync, commit as gitCommit, undoCommitPreview, undoLastCommit, fetchAll, pull, push, forcePushTarget, forcePushPreview, forcePush, githubTokenInfo,
+  createBranch, undoBranchCreation, type BranchCreation, deleteBranch, renameBranch, removeWorktree, checkoutSync, commit as gitCommit, undoCommitPreview, undoLastCommit, fetchAll, pull, push, forcePushTarget, forcePushPreview, forcePush,
   createPullRequest, lookupBranchRequest, openPlatformRequest, type PlatformRequest, BranchInUseError, branchColor, createBranchColors, checkForUpdate, getAppVersion, discardFile, discardAll,
   checkDeps, mergePreview, loadTags, createTag, pushTag, githubCreateRepo, gitlabCreateRepo, gitRemoteAdd,
   cloneRepo, pickCloneParent, repoNameFromUrl, startWatch, stopWatch,
-  cancelGitOp, isCancelled, syncLocal, revealInFileManager, openProviderTokenSettings,
+  cancelGitOp, isCancelled, syncLocal, revealInFileManager,
   authorColor, authorInitials, loadFileHistory, loadFileTraceDiff, loadFileBlame,
   localMergePreview, mergeLocal, loadRepoOperation, continueMerge, abortMerge, continueCherryPick, abortCherryPick, mergeTool, loadProjectOverview,
 } from "./git";
@@ -59,7 +57,7 @@ import "./lanes/drawer.css";
 import { DialogPresence, useDialogPresence } from "./DialogPresence";
 import { Skeleton, CodeSkeleton } from "./Skeleton";
 import { useAppForeground } from "./useAppForeground";
-import { MergeRequestPopover, MergeRequestDetail } from "./MergeRequests";
+import { type GithubInboxAccount, MergeRequestPopover, MergeRequestDetail } from "./MergeRequests";
 import type { MrSummary } from "./mergeRequestTypes";
 import { useMergeRequests } from "./useMergeRequests";
 import { mrCommitFiles, mrErrorMessage } from "./mergeRequestHelpers";
@@ -446,7 +444,7 @@ export interface Commit {
 // `worktree` — absolute path of the linked worktree holding this branch, when
 // one does. Such a branch can't be checked out or deleted until it's released.
 export interface Branch { name: string; remote?: string; isRemote?: boolean; ahead: number; behind: number; current: boolean; color: string; head?: string; worktree?: string; creation?: BranchCreation }
-export interface Stash { index: number; message: string; branch: string; date: string }
+export interface Stash { hash: string; index: number; message: string; branch: string; date: string }
 export interface Remote { name: string; url: string; branches: string[] }
 export interface GraphRowInfo {
   passthrough: number[]; dotLane: number; hasTopLine: boolean; hasBottomLine: boolean;
@@ -1764,7 +1762,7 @@ function StashDetail({ stash, files, selectedFile, onFileSelect, onExpand, onApp
         </div>
       </div>
       <FileDiffView files={files} selectedFile={selectedFile} onFileSelect={onFileSelect}
-        onExpand={onExpand} repoPath={repoPath} sourceKey={stash.index}
+        onExpand={onExpand} repoPath={repoPath} sourceKey={stash.hash}
         loading={filesLoading}
         emptyHint={tx("此储藏没有已跟踪文件的改动")} />
     </div>
@@ -2259,36 +2257,6 @@ function hostOf(url: string): string {
   return m ? m[1] : "";
 }
 
-// GitHub supports multiple accounts (label + optional GHE url + token), so one
-// user can push different projects under different identities. Public accounts
-// leave `url` blank; GitHub Enterprise accounts set it to the instance root.
-interface GithubAccount { id: string; label: string; url: string; token: string }
-function loadGithubAccounts(): GithubAccount[] {
-  try {
-    const raw = localStorage.getItem("gitkit.github.accounts");
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) {
-        return arr
-          .filter((a) => a && typeof a.token === "string" && a.token)
-          .map((a, i) => ({
-            id: String(a.id ?? `gh-${i}`),
-            label: typeof a.label === "string" ? a.label : "",
-            url: typeof a.url === "string" ? a.url : "",
-            token: a.token as string,
-          }));
-      }
-    }
-  } catch { /* ignore */ }
-  // Migrate the legacy single-connection config into one account.
-  const legacy = loadConn("gitkit.github");
-  if (legacy.token) return [{ id: "gh-legacy", label: legacy.url ? hostOf(legacy.url) : "github.com", url: legacy.url, token: legacy.token }];
-  return [];
-}
-function saveGithubAccounts(list: GithubAccount[]): void {
-  try { localStorage.setItem("gitkit.github.accounts", JSON.stringify(list)); } catch { /* ignore */ }
-  window.dispatchEvent(new Event("gitkit-credentials-changed"));
-}
 interface RepoAccount extends GithubAccount { provider: "github" | "gitlab" }
 interface CreatedRemote {
   account: RepoAccount; repo: CreatedRepo; name: string; isPrivate: boolean; description: string;
@@ -2296,30 +2264,11 @@ interface CreatedRemote {
 function loadRepoAccounts(): RepoAccount[] {
   const accounts: RepoAccount[] = loadGithubAccounts().map((account) => ({ ...account, provider: "github" }));
   const instance = readGlabInstance();
-  if (instance) accounts.push({ url: instance, token: "", id: "gitlab", label: "", provider: "gitlab" });
+  if (instance) accounts.push({ url: instance, login: "", id: "gitlab", label: "", provider: "gitlab" });
   return accounts;
 }
-// GitHub accounts whose configured host matches the remote: a blank-url account
-// serves public github.com; a GHE account serves only its own host.
 function githubCandidates(remoteUrl: string): GithubAccount[] {
-  const accts = loadGithubAccounts();
-  const host = hostOf(remoteUrl);
-  if (!host) return accts;
-  const isPublic = host === "github.com" || host.endsWith(".github.com");
-  return accts.filter((a) => (a.url ? host === hostOf(a.url) : isPublic));
-}
-
-function matchingPRAccounts(remoteUrl: string): GithubAccount[] {
-  return loadGithubAccounts().filter(account => {
-    const base = (account.url || "https://github.com").replace(/\/api\/v3\/?$/, "").replace(/\/$/, "");
-    return requestRepository(remoteUrl, base === "https://api.github.com" ? "https://github.com" : base);
-  });
-}
-
-// The connected GitLab instance uses the native Git credential helper.
-function pickRemoteToken(remoteUrl: string): string | undefined {
-  if (requestRepository(remoteUrl, readGlabInstance())) return undefined;
-  return githubCandidates(remoteUrl)[0]?.token;
+  return loadGithubAccounts().filter(account => requestRepository(remoteUrl, account.url));
 }
 
 // ─── Modal shell (shared style for all dialogs) ──────────────────────────────
@@ -2598,7 +2547,7 @@ interface ForcePushRequest {
   path: string;
   project: string;
   branch: string;
-  token?: string;
+  ghAccount?: GithubAccount;
 }
 
 function ForcePushDialog({ request, onCancel, onConfirm }: {
@@ -2620,7 +2569,7 @@ function ForcePushDialog({ request, onCancel, onConfirm }: {
     setError("");
     setPreview(null);
     setTypedBranch("");
-    forcePushPreview(request.path, request.token).then((result) => {
+    forcePushPreview(request.path, request.ghAccount).then((result) => {
       if (!cancelled) {
         if (result.branch !== request.branch) setError(tx("当前分支已变化，请重新发起强制推送。"));
         else setPreview(result);
@@ -2630,7 +2579,7 @@ function ForcePushDialog({ request, onCancel, onConfirm }: {
       if (!cancelled) { setError(String(e)); setChecking(false); }
     });
     return () => { cancelled = true; };
-  }, [request.path, request.token, retry]);
+  }, [request.path, request.ghAccount, retry]);
   useEffect(() => { if (preview) inputRef.current?.focus(); }, [preview]);
   const canPush = !!preview && preview.ahead > 0 && preview.behind > 0 && typedBranch.trim() === preview.remoteBranch;
   const submit = async () => {
@@ -2832,7 +2781,7 @@ function AccountPickerDialog({ action, accounts, canRemember, onPick, onCancel }
               </div>
               <div className="flex flex-col min-w-0 flex-1">
                 <span className="text-xs font-medium truncate" style={{ color: t.text }}>{a.label || host}</span>
-                <span className="text-[11px] font-mono truncate" style={{ color: t.textMuted }}>{host} · ••••{a.token.slice(-4)}</span>
+                <span className="text-[11px] font-mono truncate" style={{ color: t.textMuted }}>{host} · @{a.login}</span>
               </div>
               <ArrowRight size={14} className="flex-shrink-0" style={{ color: t.textFaint }} />
             </button>
@@ -2875,6 +2824,10 @@ function CloneDialog({ onClose, onDone }: {
   const trimmedUrl = url.trim();
   const isHttp = /^https?:\/\//i.test(trimmedUrl);
   const viaGlab = !!requestRepository(trimmedUrl, readGlabInstance());
+  const accounts = viaGlab || !isHttp ? [] : githubCandidates(trimmedUrl);
+  const [cloneAccountId, setCloneAccountId] = useState("");
+  const ghAccount = accounts.find(a => a.id === cloneAccountId) ?? accounts[0];
+  const githubRemote = !!ghAccount || !!requestRepository(trimmedUrl, "https://github.com");
   // Accept https://, git@host:…, ssh://, git://, or any path ending in .git.
   const looksValid =
     /^(https?|ssh|git):\/\//i.test(trimmedUrl) ||
@@ -2894,10 +2847,9 @@ function CloneDialog({ onClose, onDone }: {
     setBusy(true);
     setErr(null);
     setProg({ phase: tx("准备克隆"), percent: null, raw: "" });
-    // For HTTPS, use the token typed here, else fall back to a configured account.
-    const tok = isHttp && !viaGlab ? (token.trim() || pickRemoteToken(trimmedUrl)) : undefined;
+    const tok = isHttp && !viaGlab && !githubRemote ? token.trim() : undefined;
     try {
-      const path = await cloneRepo(trimmedUrl, dest, tok, (p) => setProg(p));
+      const path = await cloneRepo(trimmedUrl, dest, tok, (p) => setProg(p), ghAccount);
       toast.success(tf("已克隆仓库：{0}", name), { description: path });
       onDone(path); // parent opens it as a project & closes the dialog
     } catch (e) {
@@ -2952,10 +2904,15 @@ function CloneDialog({ onClose, onDone }: {
         )}
       </Field>
 
-      {isHttp && !viaGlab && (
+      {accounts.length > 1 && <Field label={tx("选择 GitHub 账号")}>
+        <select value={ghAccount.id} disabled={busy} onChange={e => setCloneAccountId(e.target.value)} className="gk-settings-input">
+          {accounts.map(a => <option key={a.id} value={a.id}>@{a.login}</option>)}
+        </select>
+      </Field>}
+      {isHttp && !viaGlab && !githubRemote && (
         <Field label={tx("访问令牌（可选，私有仓库需要）")}>
           <input value={token} onChange={(e) => setToken(e.target.value)} disabled={busy}
-            type="password" placeholder={tx("留空则使用已配置的账号令牌")}
+            type="password" placeholder={tx("留空则使用 Git 凭据")}
             className="text-xs px-2.5 py-2 outline-none font-mono w-full" style={dlgCtl(t)} />
         </Field>
       )}
@@ -3858,48 +3815,38 @@ function IdentitySettings({ identities, setIdentities, defaultId, setDefaultId, 
   );
 }
 
-// Metadata survives settings navigation for this app session; credentials are
-// part of cache identity so an edited token cannot reuse another token's grants.
-const githubInfoCache = createTokenInfoCache(githubTokenInfo);
-
-function TokenSettingsLink({ provider, url, tokenKind }: {
-  provider: "github" | "gitlab"; url: string; tokenKind?: GithubTokenInfo["token_kind"];
-}) {
-  const t = useTheme();
-  const [opening, setOpening] = useState(false);
-  const valid = provider === "github" ? validGithubUrl(url) : (() => {
-    try {
-      const parsed = new URL(url.trim());
-      return ["http:", "https:"].includes(parsed.protocol) && !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
-    } catch { return false; }
-  })();
-  const open = async () => {
-    if (!valid || opening) return;
-    setOpening(true);
-    try { await openProviderTokenSettings(provider, url, tokenKind); }
-    catch (error) { toast.error(translateNativeMessage(String(error))); }
-    finally { setOpening(false); }
+// WKWebView can omit click while an editor relinquishes focus. Handle the
+// primary mouse press directly on macOS. Keyboard and accessibility actions
+// still produce a native click with detail 0.
+function cliButtonPress(action: () => void): React.ButtonHTMLAttributes<HTMLButtonElement> {
+  if (!navigator.platform.startsWith("Mac")) return { onClick: action };
+  return {
+    onMouseDown: event => {
+      if (event.button !== 0 || event.ctrlKey) return;
+      event.preventDefault();
+      action();
+    },
+    onClick: event => { if (event.detail === 0) action(); },
   };
-  return <button type="button" {...press(open)} disabled={!valid || opening}
-    title={valid ? tx("在浏览器中管理或生成新的 Token") : tx("填写实例地址后打开 Token 管理页")}
-    className="gk-conn-button self-start shrink-0 flex items-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer disabled:opacity-40"
-    style={{ color: t.accentFg, borderRadius: R - 3 }}>
-    <ExternalLink size={12} aria-hidden="true" />{tx("管理 Token")}
-  </button>;
 }
 
-type GlabStep = "instance" | "login" | "checking" | "failed" | "connected";
+type CliStep = "instance" | "login" | "checking" | "failed" | "select" | "connected";
 
-function GlabConnectDialog({ onClose, onConnected }: { onClose: () => void; onConnected: (origin: string) => void }) {
-  const [draft, setDraft] = useState(() => readGlabInstance() || loadConn("gitkit.gitlab").url || "https://gitlab.com");
-  const [step, setStep] = useState<GlabStep>("instance");
+function CliConnectDialog({ provider, initialUrl, initialLogin, onClose, onConnected }: {
+  provider: "GitHub" | "GitLab"; initialUrl: string; initialLogin?: string; onClose: () => void; onConnected: (origin: string, login: string) => void;
+}) {
+  const github = provider === "GitHub";
+  const cli = github ? "gh" : "glab";
+  const [draft, setDraft] = useState(initialUrl);
+  const [step, setStep] = useState<CliStep>("instance");
+  const [logins, setLogins] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [user, setUser] = useState("");
   const [copied, setCopied] = useState(false);
   const active = useRef(true);
   const checking = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
-  const loginCommand = glabLoginCommand(draft.trim());
+  const loginCommand = (github ? ghLoginCommand : glabLoginCommand)(draft.trim());
   const origin = loginCommand ? new URL(draft.trim()).origin : "";
   const index = step === "instance" ? 0 : step === "login" ? 1 : 2;
   const steps = [tx("确认实例"), tx("终端登录"), tx("验证连接")];
@@ -3916,15 +3863,23 @@ function GlabConnectDialog({ onClose, onConnected }: { onClose: () => void; onCo
     setError("");
     setStep("checking");
     try {
+      if (github) {
+        const accounts = await invoke<string[]>("gh_accounts", { instanceUrl: origin });
+        if (!active.current) return;
+        setLogins(accounts);
+        setUser(initialLogin && accounts.includes(initialLogin) ? initialLogin : accounts[0]);
+        setStep("select");
+        return;
+      }
       const account = await invoke<string>("glab_account", { instanceUrl: origin });
       if (!active.current) return;
-      onConnected(origin);
+      onConnected(origin, account);
       setUser(account);
       setStep("connected");
     } catch (cause) {
       if (active.current) { setError(String(cause)); setStep(step === "instance" ? "login" : "failed"); }
     } finally { checking.current = false; }
-  }, [origin, onConnected, step]);
+  }, [github, origin, initialLogin, onConnected, step]);
 
   useEffect(() => {
     if (step !== "login") return;
@@ -3950,7 +3905,14 @@ function GlabConnectDialog({ onClose, onConnected }: { onClose: () => void; onCo
     catch { toast.error(tx("无法复制到剪贴板")); }
   };
 
-  return <SettingsFormDialog title={tx("连接 glab")} Icon={TerminalSquare} onClose={close} width={480}>
+  const next = () => {
+    if (!origin) {
+      setError(github ? tx("请输入 GitHub 的 HTTPS 根地址") : tx("请输入 GitLab 的 HTTP 或 HTTPS 根地址，可包含端口。"));
+      return;
+    }
+    void verify();
+  };
+  return <SettingsFormDialog title={tf("连接 {0}", cli)} Icon={TerminalSquare} onClose={close} width={480}>
     <ol className="gk-glab-steps" aria-label={tx("连接进度")}>{steps.map((label, n) => {
       const done = n < index || step === "connected";
       return <li key={n} data-state={done ? "done" : n === index ? "current" : undefined}
@@ -3958,31 +3920,30 @@ function GlabConnectDialog({ onClose, onConnected }: { onClose: () => void; onCo
         {done ? <Check size={13} aria-hidden="true" /> : <span aria-hidden="true">{n + 1}</span>}{label}
       </li>;
     })}</ol>
-    {step === "instance" ? <form noValidate className="flex flex-col gap-4" onSubmit={event => {
-      event.preventDefault();
-      if (!origin) { setError(tx("请输入 GitLab 的 HTTP 或 HTTPS 根地址，可包含端口。")); return; }
-      void verify();
-    }}>
-      <label className="gk-settings-field">{tx("GitLab 实例地址")}
+    {step === "instance" ? <form noValidate className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); next(); }}>
+      <label className="gk-settings-field">{tf("{0} 实例地址", provider)}
         <input type="url" required autoFocus value={draft} onChange={event => { setDraft(event.target.value); setError(""); }}
-          placeholder="https://gitlab.com" className="gk-settings-input" aria-invalid={!!error}
+          placeholder={github ? "https://github.com" : "https://gitlab.com"} className="gk-settings-input" aria-invalid={!!error}
           aria-describedby={error ? "glab-instance-error" : undefined} />
       </label>
       {error && <p id="glab-instance-error" role="alert" className="gk-settings-error">{error}</p>}
-      <div className="gk-settings-form-footer"><button type="button" className="gk-settings-quiet" onClick={close}>{tx("取消")}</button>
-        <button type="submit" className="gk-settings-primary">{tx("下一步")}</button></div>
+      <div className="gk-settings-form-footer"><button type="button" className="gk-settings-quiet" {...cliButtonPress(close)}>{tx("取消")}</button>
+        <button type="button" className="gk-settings-primary" {...cliButtonPress(next)}>{tx("下一步")}</button></div>
     </form> : <>
       <div className="flex min-w-0 flex-col gap-2">
         <h3 ref={heading} tabIndex={-1} className="gk-glab-heading">
           {step === "checking" && <RefreshCw size={15} className="motion-safe:animate-spin" aria-hidden="true" />}
-          {step === "login" ? tx("在终端登录 GitLab") : step === "checking" ? tx("正在验证 glab 账号…")
-            : step === "failed" ? tx("连接未成功") : tf("已通过 glab 连接 @{0}", user)}
+          {step === "login" ? tf("在终端登录 {0}", provider) : step === "checking" ? tf("正在验证 {0} 账号…", cli)
+            : step === "select" ? tx("选择要关联的 GitHub 账号")
+            : step === "failed" ? tx("连接未成功") : tf("已通过 {0} 连接 @{1}", cli, user)}
         </h3>
         {step === "login" ? <>
-          <p className="gk-settings-description">{tx("打开终端，运行下面的命令，按终端提示完成登录。")}</p>
+          {github && error && <p role="status" className="gk-settings-description">{error}</p>}
+          {github && <p className="gk-settings-description">{tx("首次使用请先从 cli.github.com 安装 GitHub CLI。")}</p>}
+          <p className="gk-settings-description">{github ? tx("运行下面的命令，按提示在浏览器中授权 GitHub CLI。") : tx("打开终端，运行下面的命令，按终端提示完成登录。")}</p>
           <div className="gk-glab-command">
             <code>{loginCommand}</code>
-            <button type="button" className="gk-settings-quiet" onClick={() => { void copyCommand(); }}>
+            <button type="button" className="gk-settings-quiet" {...cliButtonPress(() => { void copyCommand(); })}>
               {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
               {copied ? tx("已复制") : tx("复制命令")}
             </button>
@@ -3990,15 +3951,22 @@ function GlabConnectDialog({ onClose, onConnected }: { onClose: () => void; onCo
           <p className="gk-settings-description">{tx("登录后回到 GitKit 会自动验证。已经登录过此实例，可以直接验证。")}</p>
         </> : <>
           <p className="gk-settings-description break-all">{origin}</p>
+          {step === "select" && <select aria-label={tx("选择 GitHub 账号")} className="gk-settings-input" value={user} onChange={e => setUser(e.target.value)}>
+            {logins.map(login => <option key={login} value={login}>@{login}</option>)}
+          </select>}
           {step === "failed" && <p role="alert" className="gk-settings-error">{error}</p>}
         </>}
       </div>
       <div className="gk-settings-form-footer">
-        {(step === "login" || step === "failed") && <button type="button" className="gk-settings-quiet" onClick={back}>
+        {(step === "login" || step === "failed") && <button type="button" className="gk-settings-quiet" {...cliButtonPress(back)}>
           {step === "failed" ? tx("返回登录步骤") : tx("上一步")}</button>}
-        {step === "checking" ? <button type="button" className="gk-settings-quiet" onClick={close}>{tx("取消")}</button>
-          : step === "connected" ? <button type="button" className="gk-settings-primary" onClick={close}>{tx("完成")}</button>
-          : <button type="button" className="gk-settings-primary" onClick={() => { void verify(); }}>
+        {step === "select" && <button type="button" className="gk-settings-quiet" {...cliButtonPress(() => setStep("login"))}>{tx("登录其他账号")}</button>}
+        {step === "select" ? <button type="button" className="gk-settings-primary" {...cliButtonPress(() => {
+          try { onConnected(origin, user); setStep("connected"); }
+          catch (cause) { setError(String(cause)); setStep("failed"); }
+        })}>{tx("关联账号")}</button> : step === "checking" ? <button type="button" className="gk-settings-quiet" {...cliButtonPress(close)}>{tx("取消")}</button>
+          : step === "connected" ? <button type="button" className="gk-settings-primary" {...cliButtonPress(close)}>{tx("完成")}</button>
+          : <button type="button" className="gk-settings-primary" {...cliButtonPress(() => { void verify(); })}>
             {step === "failed" ? tx("重新验证") : tx("验证连接")}</button>}
       </div>
     </>}
@@ -4029,9 +3997,9 @@ function MrNotificationSettings({ enabled, onChange }: { enabled: boolean; onCha
     }
   };
 
-  return <SettingsGroup title={tx("合并请求通知")}>
-    <SettingsRow label={tx("接收提醒")} description={tx("有人请你审阅或指派你处理合并请求时提醒。关闭后，收件箱仍会更新。")}>
-      <button type="button" className="gk-settings-switch" role="switch" aria-label={tx("合并请求通知")}
+  return <SettingsGroup title={tx("审阅提醒")}>
+    <SettingsRow label={tx("接收提醒")} description={tx("当已关联的 GitHub 账号或 GitLab 账号收到新的审阅请求或指派时提醒。")}>
+      <button type="button" className="gk-settings-switch" role="switch" aria-label={tx("审阅提醒")}
         aria-checked={enabled} onClick={() => onChange(!enabled)}><span /></button>
     </SettingsRow>
     <SettingsRow label={tx("系统通知")} description={<>
@@ -4053,6 +4021,17 @@ interface MrNotificationNotice {
   count: number;
   title: string;
   description: string;
+}
+
+function CliIntegrationCard({ title, description, children }: {
+  title: string; description: string; children: React.ReactNode;
+}) {
+  return <section className="gk-settings-page"><SettingsGroup title={title}>
+    <div className="gk-settings-inset flex flex-col gap-3">
+      <p className="gk-settings-description">{description}</p>
+      {children}
+    </div>
+  </SettingsGroup></section>;
 }
 
 function GlabSettings() {
@@ -4090,283 +4069,51 @@ function GlabSettings() {
     return () => { version++; window.removeEventListener("focus", verify); };
   }, [instance, revision]);
 
-  return <SettingsGroup title={tx("GitLab 集成")}><div className="gk-settings-inset flex flex-col gap-3">
-    <p className="text-xs" style={{ color: t.textSec }}>{tx("收件箱、合并请求和 HTTPS Git 操作共用 glab 登录。")}</p>
-    {instance && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-      <code>{new URL(instance).host}</code>
-      {account ? <span style={{ color: t.green }}>{tf("已通过 glab 连接 @{0}", account)}</span>
-        : !error && <span role="status">{tx("正在验证 glab 账号…")}</span>}
+  return <CliIntegrationCard title={tx("GitLab 集成")} description={tx("收件箱、合并请求和 HTTPS Git 操作共用 glab 登录。")}>
+    {instance ? <SettingsRow label={account ? `@${account}` : new URL(instance).host}
+      description={<>{account && <span style={{ color: t.green }}>{tf("已通过 glab 连接 @{0}", account)} · {new URL(instance).host}</span>}
+        {!account && !error && <span role="status">{tx("正在验证 glab 账号…")}</span>}</>}>
+      <button type="button" className="gk-settings-secondary" onClick={() => setOpen(true)}>{tx("重新连接")}</button>
+      <button type="button" className="gk-settings-quiet"
+        onClick={() => { try { save(""); } catch (cause) { setError(String(cause)); } }}>{tx("断开 CLI 连接")}</button>
+    </SettingsRow> : <div className="flex flex-wrap gap-2">
+      <button type="button" className="gk-settings-secondary" onClick={() => setOpen(true)}>{tx("连接 glab")}</button>
     </div>}
     {error && <p role="alert" className="gk-settings-error">{error}</p>}
-    <div className="flex flex-wrap gap-2">
-      <button type="button" className="gk-settings-secondary" onClick={() => setOpen(true)}>
-        {instance ? tx("重新连接") : tx("连接 glab")}</button>
-      {instance && <button type="button" className="gk-conn-button px-2 py-1"
-        onClick={() => { try { save(""); } catch (cause) { setError(String(cause)); } }}>
-        {tx("断开 CLI 连接")}</button>}
-    </div>
-    {open && <GlabConnectDialog onClose={() => setOpen(false)} onConnected={save} />}
-  </div></SettingsGroup>;
-}
-
-// GitHub integration: multiple accounts (label + optional GHE url + token) so one
-// person can push different projects under different identities. Push / PR flows
-// pick the account matching the remote host; when several match, the app prompts.
-// Persisted to localStorage, migrated from the legacy single connection.
-function GithubTokenDetails({ info, loading, error, now }: {
-  info: GithubTokenInfo | null; loading: boolean; error: string; now: number;
-}) {
-  const t = useTheme();
-  const expiry = githubTokenExpiry(info, now);
-  const initialLoading = loading && !info;
-  return <div className="flex flex-col gap-3" role={initialLoading ? "status" : undefined} aria-label={initialLoading ? tx("读取中…") : undefined} aria-busy={loading}>
-    <dl className="grid grid-cols-3 gap-3 py-3" style={{ borderBottom: `0.5px solid ${t.border}` }}>
-      {[
-        { title: tx("认证账号"), value: info ? `@${info.login}` : tx("无法确认"), color: t.text },
-        { title: tx("到期时间"), value: tx(expiry.date), color: t.text },
-        { title: tx("剩余有效期"), value: tx(expiry.label), color: expiry.tone === "red" ? t.red : expiry.tone === "amber" ? t.amber : expiry.tone === "green" ? t.green : t.textSec },
-      ].map(item => <div key={item.title} className="min-w-0 flex flex-col gap-1.5">
-        <dt className="text-xs" style={{ color: t.textSec }}>{item.title}</dt>
-        <dd className="text-xs font-medium break-words tabular-nums" style={{ color: item.color }}>
-          {initialLoading ? <Skeleton width="76%" height={11} color={t.rowHover} /> : item.value}
-        </dd>
-      </div>)}
-    </dl>
-    {error && <div role="status" className="flex items-start gap-2 text-xs leading-relaxed" style={{ color: t.amber }}>
-      <AlertTriangle size={14} className="shrink-0 mt-0.5" /><span>{translateNativeMessage(error)}</span>
-    </div>}
-    {info && (info.scopes === null || !info.expires_at) && <p className="text-xs leading-relaxed" style={{ color: t.textSec }}>
-      {info.scopes === null ? tx("GitHub 未返回此 Token 的完整权限，请在 GitHub 的令牌设置中核对。") : ""}
-      {!info.expires_at ? tx("未返回到期时间，可能未设置有效期或实例不支持，无法据此确认永久有效。") : ""}
-    </p>}
-    <div className="flex items-baseline justify-between gap-2">
-      <h4 className="text-xs font-semibold" style={{ color: t.text }}>{tx("Token 权限")}</h4>
-      <span className="text-xs" style={{ color: t.textSec }}>{tx("按令牌授权范围判断")}</span>
-    </div>
-    <div className="gk-github-token-grid grid grid-cols-3 gap-2">
-      {GITHUB_CAPABILITIES.map(capability => {
-        const permission = githubCapability(info, capability.id, now);
-        const color = permission === "granted" ? t.green : permission === "public" ? t.amber : permission === "inactive" ? t.red : t.textSec;
-        const Icon = permission === "granted" || permission === "public" ? Check : permission === "unknown" ? Minus : X;
-        return <div key={capability.id} title={tx(capability.detail)} className="min-w-0 py-1 flex flex-col gap-1.5">
-          <span className="text-xs font-medium" style={{ color: t.text }}>{tx(capability.title)}</span>
-          <span className="flex items-center gap-1 text-xs font-medium min-h-3" style={{ color }}>
-            {initialLoading ? <Skeleton width={54} height={10} color={t.rowHover} /> : <><Icon size={12} />{permission === "granted" ? tx("已拥有") : permission === "public" ? tx("仅公开仓库") : permission === "denied" ? tx("未授权") : permission === "inactive" ? tx("令牌已过期") : tx("无法确认")}</>}
-          </span>
-        </div>;
-      })}
-    </div>
-    <div className="flex items-center gap-1.5 flex-wrap text-xs" style={{ color: t.textSec }}>
-      <span>{tx("原始 scopes")}</span>
-      {initialLoading ? <Skeleton width={96} height={11} color={t.rowHover} /> : info?.scopes?.length ? info.scopes.map(scope => <code key={scope} className="px-1.5 py-0.5 rounded break-all"
-        style={{ color: t.text, background: t.inputBg }}>{scope}</code>) : <span>· {info?.scopes ? tx("无（仅公开信息）") : tx("未提供")}</span>}
-    </div>
-    <p className="text-xs leading-relaxed" style={{ color: t.textSec }}>{tx("实际操作仍受仓库角色、保护分支、组织 SSO 及令牌可访问的仓库范围限制。")}</p>
-  </div>;
+    <DialogPresence>{open ? <CliConnectDialog provider="GitLab" initialUrl={instance || loadConn("gitkit.gitlab").url || "https://gitlab.com"} onClose={() => setOpen(false)} onConnected={save} /> : null}</DialogPresence>
+  </CliIntegrationCard>;
 }
 
 function GithubAccountsSettings() {
-  const t = useTheme();
-  const [accounts, setAccounts] = useState<GithubAccount[]>(loadGithubAccounts);
-  const [selectedId, setSelectedId] = useState("");
-  const [label, setLabel] = useState("");
-  const [url, setUrl] = useState("");
-  const [token, setToken] = useState("");
-  const [showToken, setShowToken] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [draftInfo, setDraftInfo] = useState<GithubTokenInfo | null>(null);
-  const [draftError, setDraftError] = useState("");
-  const requestId = useRef(0);
-  const [now, setNow] = useState(Date.now);
-  const [refresh, setRefresh] = useState(0);
-  type Inspection = { account: GithubAccount; loading: boolean; info: GithubTokenInfo | null; error: string; checkedAt: number | null };
-  const [inspections, setInspections] = useState<Record<string, Inspection>>({});
-  const showForm = adding || editingId !== null;
-  const handledRefresh = useRef(refresh);
-  const inspectionFor = (account: GithubAccount) => {
-    const result = inspections[account.id];
-    const cached = githubInfoCache.read(account.url, account.token);
-    if (result?.account.url === account.url && result.account.token === account.token
-        && (!cached || cached.checkedAt < (result.checkedAt ?? 0)
-          || (cached.checkedAt === result.checkedAt && cached.info === result.info && cached.error === result.error))) return result;
-    return cached ? { account, loading: false, ...cached } : undefined;
-  };
-  const busy = accounts.some(account => !inspectionFor(account) || inspectionFor(account)?.loading);
-  const hostLabel = (account: GithubAccount) => account.url ? hostOf(account.url) : "github.com";
-  const accountLabel = (account: GithubAccount) => account.label || hostLabel(account);
-
-  useEffect(() => { saveGithubAccounts(accounts); }, [accounts]);
-  useEffect(() => {
-    if (showForm) return;
-    let cancelled = false;
-    const force = refresh !== handledRefresh.current;
-    handledRefresh.current = refresh;
-    const initial = Object.fromEntries(accounts.map(account => {
-      const cached = githubInfoCache.read(account.url, account.token);
-      return [account.id, { account, loading: force || !githubInfoCache.isFresh(account.url, account.token),
-        info: cached?.info ?? null, error: cached?.error ?? "", checkedAt: cached?.checkedAt ?? null }];
-    }));
-    setInspections(initial);
-    const pending = accounts.filter(account => initial[account.id].loading);
-    const requests = new Map<string, ReturnType<typeof githubInfoCache.load>>();
-    let index = 0;
-    // Bound concurrent requests; a slow or invalid account never blocks other results.
-    const worker = async () => {
-      while (!cancelled && index < pending.length) {
-        const account = pending[index++];
-        const key = JSON.stringify([account.url.trim().replace(/\/+$/, ""), account.token.trim()]);
-        let request = requests.get(key);
-        if (!request) { request = githubInfoCache.load(account.url, account.token, force); requests.set(key, request); }
-        const result: Inspection = { account, loading: false, ...await request };
-        if (!cancelled) { setInspections(previous => ({ ...previous, [account.id]: result })); setNow(Date.now()); }
-      }
-    };
-    void Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker));
-    return () => { cancelled = true; };
-  }, [accounts, refresh, showForm]);
-  useClockTick(() => setNow(Date.now()));
-  useEffect(() => () => { requestId.current++; }, []);
-
-  const clearTest = () => { requestId.current++; setTesting(false); setDraftInfo(null); setDraftError(""); };
-  const reset = () => { clearTest(); setLabel(""); setUrl(""); setToken(""); setEditingId(null); setAdding(false); setShowToken(false); };
-  const valid = token.trim().length > 0 && validGithubUrl(url);
-  const submit = () => {
-    if (!valid) return;
-    const id = editingId ?? `gh-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const next = { id, label: label.trim(), url: url.trim().replace(/\/+$/, ""), token: token.trim() };
-    const previous = accounts.find(account => account.id === editingId);
-    if (previous && (previous.url !== next.url || previous.token !== next.token)) githubInfoCache.invalidate(previous.url, previous.token);
-    setAccounts(previous => editingId ? previous.map(account => account.id === editingId ? next : account) : [...previous, next]);
-    setSelectedId(id); reset(); toast.success(editingId ? tx("GitHub 账号已保存") : tx("GitHub 账号已添加"));
-  };
-  const startAdd = () => { reset(); setAdding(true); };
-  const startEdit = (account: GithubAccount) => {
-    reset(); setSelectedId(account.id); setEditingId(account.id); setLabel(account.label); setUrl(account.url); setToken(account.token);
-  };
-  const remove = (id: string) => {
-    const account = accounts.find(value => value.id === id);
-    if (account) githubInfoCache.invalidate(account.url, account.token);
-    setAccounts(previous => previous.filter(account => account.id !== id));
-    for (const [path, accountId] of Object.entries(loadPrefMap(ACCOUNT_PREFS))) {
-      if (accountId === id) deletePrefMapEntry(ACCOUNT_PREFS, path);
+  const [accounts, setAccounts] = useState(readGithubAccounts);
+  const [editing, setEditing] = useState<{ id?: string; url: string; login?: string } | null>(null);
+  const persist = (rows: GithubAccount[]) => { saveGithubAccounts(rows); setAccounts(rows); };
+  const disconnect = (id: string) => {
+    persist(accounts.filter(a => a.id !== id));
+    for (const [path, chosen] of Object.entries(loadPrefMap(ACCOUNT_PREFS))) {
+      if (chosen === id) deletePrefMapEntry(ACCOUNT_PREFS, path);
     }
-    toast.success(tx("已删除 GitHub 账号"));
   };
-  const runTest = async () => {
-    if (!valid || testing) return;
-    const request = ++requestId.current;
-    setTesting(true); setDraftInfo(null); setDraftError("");
-    try {
-      const result = await githubInfoCache.load(url.trim(), token.trim(), true);
-      if (request === requestId.current) { setDraftInfo(result.info); setDraftError(result.error); setNow(Date.now()); }
-    } catch (error) { if (request === requestId.current) setDraftError(String(error)); }
-    finally { if (request === requestId.current) setTesting(false); }
+  const connect = (url: string, login: string) => {
+    const existing = accounts.find(a => a.url === url && a.login.toLowerCase() === login.toLowerCase());
+    if (existing && editing?.id && existing.id !== editing.id) throw new Error(tx("此账号已关联"));
+    const id = editing?.id ?? existing?.id ?? crypto.randomUUID();
+    const previous = accounts.find(a => a.id === id);
+    persist([...accounts.filter(a => a.id !== id), { url, login, id, label: previous?.label && previous.label !== "@" + previous.login ? previous.label : "@" + login }]);
   };
-  const inputStyle = { background: t.inputBg, color: t.text, border: `0.5px solid ${t.inputBorder}`, borderRadius: R - 3 } as const;
-
-  const form = (
-    <form onSubmit={event => { event.preventDefault(); submit(); }} className="flex flex-col gap-4">
-      <div className="flex flex-col gap-2">
-        <label htmlFor="github-label" className="text-xs font-medium" style={{ color: t.text }}>{tx("账号备注")} <span style={{ color: t.textSec }}>{tx("（选填）")}</span></label>
-        <input id="github-label" value={label} autoFocus onChange={event => setLabel(event.target.value)} placeholder={tx("例如：工作账号、个人账号")}
-          className="w-full text-xs px-3 py-2.5 outline-none" style={inputStyle} />
-      </div>
-      <div className="flex flex-col gap-2">
-        <label htmlFor="github-instance" className="text-xs font-medium" style={{ color: t.text }}>{tx("实例地址")} <span style={{ color: t.textSec }}>{tx("（GitHub.com 留空）")}</span></label>
-        <input id="github-instance" value={url} onChange={event => { setUrl(event.target.value); clearTest(); }}
-          placeholder="Enterprise：https://ghe.example.com" autoComplete="url" spellCheck={false} aria-describedby="github-url-hint"
-          className="w-full text-xs px-3 py-2.5 outline-none font-mono" style={inputStyle} />
-        <span id="github-url-hint" className="text-xs" style={{ color: validGithubUrl(url) ? t.textSec : t.amber }}>{validGithubUrl(url) ? tx("企业版填写实例根地址，账号只会匹配对应主机的仓库。") : tx("请输入完整实例根地址；GitHub.com 可直接留空。")}</span>
-      </div>
-      <div className="flex flex-col gap-2">
-        <label htmlFor="github-token" className="text-xs font-medium" style={{ color: t.text }}>{tx("个人访问令牌")}</label>
-        <div className="flex items-center pr-1" style={inputStyle}>
-          <input id="github-token" value={token} onChange={event => { setToken(event.target.value); clearTest(); }}
-            type={showToken ? "text" : "password"} placeholder="ghp_… / github_pat_…" autoComplete="off" spellCheck={false} aria-describedby="github-token-hint"
-            className="flex-1 min-w-0 text-xs px-3 py-2.5 outline-none font-mono bg-transparent" style={{ color: t.text }} />
-          <button type="button" {...press(() => setShowToken(value => !value))} aria-label={showToken ? tx("隐藏令牌") : tx("显示令牌")} aria-pressed={showToken}
-            className="gk-conn-button p-2 cursor-pointer" style={{ color: t.textSec }}>{showToken ? <EyeOff size={14} /> : <Eye size={14} />}</button>
-        </div>
-        <span id="github-token-hint" className="text-xs leading-relaxed" style={{ color: t.textSec }}>{tx("Classic Token 的私有仓库操作需要 repo；细粒度 Token 需选择仓库并授予 Contents / Pull requests 等对应权限。令牌保存在本机。")}</span>
-      </div>
-      <div className="text-xs leading-relaxed" aria-live="polite" style={{ color: draftInfo ? t.green : t.textSec }}>
-        {testing ? <span role="status" aria-label={tx("正在检测账号并读取 Token 信息…")} aria-busy="true" className="flex items-center gap-1.5 min-h-4">
-          <Skeleton width={12} height={12} color={t.rowHover} />
-          <Skeleton width="62%" height={11} color={t.rowHover} />
-        </span> : draftInfo ? tf("已连接：{0}(@{1})", draftInfo.name ? `${draftInfo.name} ` : "", draftInfo.login) : tx("检测连接可预览当前账号、有效期和权限。")}
-      </div>
-      {draftError && <p role="alert" className="text-xs leading-relaxed" style={{ color: t.red }}>{translateNativeMessage(draftError)}</p>}
-      <TokenSettingsLink provider="github" url={url} tokenKind={draftInfo?.token_kind ?? (token.startsWith("github_pat_") ? "fine_grained" : "classic")} />
-      <div className="flex flex-wrap items-center gap-2 pt-3" style={{ borderTop: `0.5px solid ${t.border}` }}>
-        <button type="button" {...press(runTest)} disabled={!valid || testing} className="gk-settings-secondary">
-          <RefreshCw size={12} className={testing ? "animate-spin" : undefined} />{tx("检测连接")}</button>
-        {editingId && <button type="button" {...press(() => { remove(editingId); reset(); })} className="gk-settings-quiet gk-settings-danger">{tx("删除")}</button>}
-        <div className="flex-1" />
-        <button type="button" {...press(reset)} className="gk-settings-quiet">{tx("取消")}</button>
-        <button type="submit" {...press(submit)} disabled={!valid} className="gk-settings-primary">{editingId ? tx("保存账号") : tx("添加账号")}</button>
-      </div>
-      {draftInfo && <GithubTokenDetails info={draftInfo} loading={false} error="" now={now} />}
-    </form>
-  );
-  return <section className="gk-settings-page">
-    <SettingsHeader title={tx("GitHub 集成")}
-      description={tx("按远程地址匹配账号；匹配到多个账号时选择使用，也可在「项目配置」中指定账号。")}
-      action={<button type="button" onClick={startAdd} className="gk-settings-primary"><Plus size={14} />{tx("新增账号")}</button>} />
-    {showForm && <SettingsFormDialog title={editingId ? tx("修改账号") : tx("新增账号")} Icon={Github} onClose={reset}>
-      {form}
-    </SettingsFormDialog>}
-    <section className="gk-settings-group">
-      <div className="gk-settings-section-heading"><h3>{tx("已集成账号")}</h3>
-        {accounts.length > 0 && <button onClick={() => setRefresh(value => value + 1)} disabled={busy || showForm} className="gk-settings-quiet">
-          <RefreshCw size={13} className={busy ? "animate-spin" : undefined} />{tx("刷新全部")}</button>}
-      </div>
-      <div className="gk-settings-sheet">
-        {accounts.length === 0 && <p className="gk-settings-empty">{tx("还没有账号，添加 GitHub.com 或 Enterprise 账号开始使用。")}</p>}
-        {accounts.map(account => {
-          const result = inspectionFor(account);
-          const expiry = githubTokenExpiry(result?.info ?? null, now);
-          const active = selectedId === account.id;
-          const loading = !result || result.loading;
-          const stateText = loading ? tx(result?.info ? "更新中" : "查询中…") : result?.error ? tx("连接异常") : expiry.expired ? tx("已过期") : result?.info ? tf("已验证 · {0}", tx(expiry.label)) : tx("待确认");
-          const color = result?.error || expiry.expired ? t.red : expiry.tone === "amber" ? t.amber : result?.info ? t.green : t.textSec;
-          return <div key={account.id} className="gk-settings-account">
-            <div className="gk-settings-account-row">
-              <button {...press(() => setSelectedId(active ? "" : account.id))} disabled={showForm} aria-expanded={active && !showForm} aria-controls={active && !showForm ? `github-detail-${account.id}` : undefined}
-                aria-label={tf("查看账号 {0}", accountLabel(account))} className="gk-settings-account-select flex items-center gap-2.5 min-w-0 flex-1 text-left px-1 py-1 cursor-pointer disabled:cursor-default"
-                style={{ borderRadius: R - 3 }}>
-                <Github size={17} className="shrink-0" style={{ color: active ? t.accent : t.textSec }} />
-                <span className="min-w-0 flex-1 flex flex-col gap-1">
-                  <span className="text-xs font-semibold truncate" style={{ color: t.text }}>{accountLabel(account)}{result?.info && <span className="font-normal ml-2" style={{ color: t.textSec }}>@{result.info.login}</span>}</span>
-                  <span className="text-xs truncate" style={{ color: t.textSec }}>{hostLabel(account)} · <span className="font-mono">••••{account.token.length > 4 ? account.token.slice(-4) : ""}</span></span>
-                </span>
-                <span className="gk-settings-account-status text-xs shrink-0 tabular-nums" style={{ color }} role={loading && !result?.info ? "status" : undefined} aria-label={loading && !result?.info ? tx("读取中…") : undefined}>
-                  {loading && !result?.info ? <Skeleton width={76} height={10} color={t.rowHover} /> : stateText}
-                </span>
-                <ChevronRight size={12} className="shrink-0" style={{ color: t.textMuted, transform: active ? "rotate(90deg)" : undefined }} />
-              </button>
-              <button {...press(() => startEdit(account))} disabled={showForm} aria-label={tf("修改账号 {0}", accountLabel(account))} title={tx("修改账号")}
-                className="gk-conn-button p-2 cursor-pointer disabled:opacity-40" style={{ color: t.textSec, borderRadius: R - 3 }}><Pencil size={12} /></button>
-            </div>
-            {active && !showForm && (
-              <section id={`github-detail-${account.id}`} aria-label={tf("查看账号 {0}", accountLabel(account))} className="gk-settings-inset flex flex-col gap-1" style={{ borderTop: `0.5px solid ${t.border}` }}>
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold min-w-0 truncate" style={{ color: t.text }}>{tx("账号详情 ·")} {accountLabel(account)}</h3>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {result?.checkedAt && <span className="text-xs" style={{ color: t.textSec }}>{tf("查询于 {0}", new Date(result.checkedAt).toLocaleTimeString(getCurrentLanguage() === "en" ? "en-US" : "zh-CN", { hour: "2-digit", minute: "2-digit" }))}</span>}
-                    {result?.info && <span className="text-xs px-1.5 py-0.5 rounded" style={{ background: t.inputBg, color: t.textSec }}>{tx(GITHUB_TOKEN_KINDS[result.info.token_kind])}</span>}
-                  </div>
-                </div>
-                <GithubTokenDetails info={result?.info ?? null} loading={!result || result.loading} error={result?.error ?? ""} now={now} />
-                <TokenSettingsLink provider="github" url={account.url} tokenKind={result?.info?.token_kind ?? (account.token.startsWith("github_pat_") ? "fine_grained" : "classic")} />
-              </section>
-            )}
-          </div>;
-        })}
-      </div>
-    </section>
-  </section>;
+  return <CliIntegrationCard title={tx("GitHub 集成")} description={tx("创建仓库、拉取请求和 HTTPS Git 操作共用 gh 登录。")}>
+    {accounts.map(a => <SettingsRow key={a.id} label={a.label || a.url}
+      description={a.login ? `@${a.login} · ${hostOf(a.url)}` : tx("原账号需要通过 gh 重新关联。")}>
+      <button type="button" className="gk-settings-secondary" onClick={() => setEditing(a)}>{tx("重新连接")}</button>
+      <button type="button" className="gk-settings-quiet" onClick={() => disconnect(a.id)}>{tx("断开 CLI 连接")}</button>
+    </SettingsRow>)}
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className="gk-settings-secondary" onClick={() => setEditing({ url: "https://github.com" })}>
+        {accounts.length ? tx("关联 GitHub 账号") : tx("连接 gh")}
+      </button>
+    </div>
+    <DialogPresence>{editing ? <CliConnectDialog provider="GitHub" initialUrl={editing.url} initialLogin={editing.login} onClose={() => setEditing(null)} onConnected={connect} /> : null}</DialogPresence>
+  </CliIntegrationCard>;
 }
 
 // Second-level pane: theme palette and mode.
@@ -4730,9 +4477,6 @@ function UpdateSettings() {
   );
 }
 
-// Second-level pane: detect the CLI tools GitKit shells out to (git, git-lfs).
-// Many repos configure Git LFS; if git-lfs isn't on the app's PATH, LFS hooks
-// fail — this tells the user whether it's found and where.
 function DependencySettings() {
   const t = useTheme();
   const [deps, setDeps] = useState<DepInfo[] | null>(null);
@@ -4749,6 +4493,8 @@ function DependencySettings() {
   const meta: Record<string, { label: string; summary: string; hint: string }> = {
     git: { label: "Git", summary: tx("仓库操作所需的核心工具"), hint: tx("核心依赖。macOS 装 Xcode Command Line Tools 或 Homebrew 即可获得。") },
     "git-lfs": { label: "Git LFS", summary: tx("用于管理仓库中的大文件"), hint: tx("许多仓库用它管理大文件。未安装时 checkout/push 的 LFS 钩子会报错。安装：brew install git-lfs && git lfs install") },
+    gh: { label: "GitHub CLI (gh)", summary: tx("用于关联 GitHub 账号"), hint: tx("从 cli.github.com 安装 GitHub CLI，或使用 Homebrew 运行 brew install gh。安装后点击「重新检测」。") },
+    glab: { label: "GitLab CLI (glab)", summary: tx("用于关联 GitLab 账号"), hint: tx("按 GitLab CLI 官方安装说明安装 glab，或使用 Homebrew 运行 brew install glab。安装后点击「重新检测」。") },
     ksdiff: { label: "Kaleidoscope", summary: tx("可选，用于图形化解决合并冲突"), hint: tx("可选。Cherry-pick/合并冲突时用它图形化解决。安装 Kaleidoscope.app 后，在其菜单执行「Integrations → Install ksdiff」即可。") },
   };
   const names = deps ? deps.map((d) => d.name) : Object.keys(meta);
@@ -4786,8 +4532,8 @@ function DependencySettings() {
       <SettingsHeader title={tx("环境依赖")} description={tx("检测 GitKit 调用的命令行工具是否可用。")}
         action={<button type="button" {...press(run)} disabled={checking} className="gk-settings-secondary">
           <RefreshCw size={13} aria-hidden="true" className={checking ? "animate-spin" : undefined} />{checking ? tx("检测中…") : tx("重新检测")}</button>} />
-      <SettingsGroup title={tx("仓库工具")}>{names.filter(name => name !== "ksdiff").map(renderDependency)}</SettingsGroup>
-      {names.includes("ksdiff") && <SettingsGroup title={tx("可选工具")}>{renderDependency("ksdiff")}</SettingsGroup>}
+      <SettingsGroup title={tx("仓库工具")}>{names.filter(name => name === "git" || name === "git-lfs").map(renderDependency)}</SettingsGroup>
+      <SettingsGroup title={tx("可选工具")}>{names.filter(name => name !== "git" && name !== "git-lfs").map(renderDependency)}</SettingsGroup>
       {error && <div className="gk-settings-error-box" role="alert"><Info size={14} aria-hidden="true" /><span>{error}</span></div>}
       <div className="gk-settings-note"><Info size={13} aria-hidden="true" /><p>{tx("检测范围为应用可见的 PATH。")}</p></div>
     </section>
@@ -4800,7 +4546,7 @@ function DependencySettings() {
 // sidebar, so this is the only place stale ones can be pruned.
 function ProjectPrefsSettings({ identities }: { identities: Identity[] }) {
   const t = useTheme();
-  const accounts = loadGithubAccounts();
+  const accounts = readGithubAccounts();
   const projects = loadProjects();
 
   const collect = () => {
@@ -4907,6 +4653,7 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
     { group: tx("工作区"), key: "projects",   label: tx("项目配置"), Icon: FolderGit2 },
     { group: tx("工作区"), key: "lanes",      label: tx("分支区域"), Icon: Columns3 },
     { group: tx("工作区"), key: "daily",      label: tx("定时检查"), Icon: RefreshCw },
+    { group: tx("偏好"), key: "notifications", label: tx("提醒"), Icon: Bell },
     { group: tx("偏好"), key: "appearance", label: tx("外观"), Icon: Sparkles },
     { group: tx("偏好"), key: "language", label: tx("语言"), Icon: Languages },
     { group: tx("系统"), key: "update",     label: tx("软件更新"), Icon: DownloadCloud },
@@ -4998,9 +4745,10 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
               <IdentitySettings identities={identities} setIdentities={setIdentities}
                 defaultId={defaultId} setDefaultId={setDefaultId} onOpenProjects={() => setSection("projects")} />
             )}
-            {section === "gitlab" && (
+            {section === "gitlab" && <GlabSettings />}
+            {section === "notifications" && (
               <section className="gk-settings-page">
-                <GlabSettings />
+                <SettingsHeader title={tx("提醒")} />
                 <MrNotificationSettings enabled={mrNotifications} onChange={onMrNotifications} />
               </section>
             )}
@@ -5150,6 +4898,55 @@ type RealData = { path: string; initialized: boolean; hasHead: boolean; currentB
 // A single right-click menu, positioned at the cursor and clamped to the viewport.
 // Only elements with real actions open one; everywhere else the native menu is
 // suppressed (see the global contextmenu handler in App), so right-click is inert.
+type CoverageTarget = { path: string; commit: Commit; lanes: { name: string; head: string }[] };
+type LaneCoverage = { kind: "contains" | "ancestryOnly" } | { kind: "equivalent"; hash: string }
+  | { kind: "unmatched"; searched: number } | { kind: "unavailable"; message: string };
+
+function coverageStatus(row: LaneCoverage): [typeof Check, string, string?] {
+  switch (row.kind) {
+    case "contains": return [Check, tx("包含原提交")];
+    case "equivalent": return [GitCommit, tx("等价补丁"), row.hash.slice(0, 8)];
+    case "unmatched": return [Search, tx("范围内未找到"), tf("已检查 {0} 个非合并提交", row.searched)];
+    case "unavailable": return [AlertTriangle, tx("无法检查"), translateNativeMessage(row.message)];
+    case "ancestryOnly": return [Info, tx("未包含原提交"), tx("此提交无法比较补丁")];
+  }
+}
+
+function CommitCoverageDialog({ target, onClose }: { target: CoverageTarget; onClose: () => void }) {
+  const theme = useTheme();
+  const [rows, setRows] = useState<LaneCoverage[]>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let current = true;
+    void invoke<LaneCoverage[]>("git_commit_coverage", {
+      path: target.path, hash: target.commit.fullHash, tips: target.lanes.map(lane => lane.head),
+    }).then(result => { if (current) setRows(result); }, cause => { if (current) setError(String(cause)); });
+    return () => { current = false; };
+  }, [target]);
+  const counts = new Set(rows?.flatMap(row => row.kind === "unmatched" ? [row.searched] : []));
+  const commonCount = counts.size === 1 ? [...counts][0] : undefined;
+  return <Modal title={tx("查看提交在哪些泳道")} Icon={GitBranch} onClose={onClose} variant="lanes">
+    <p className="text-sm break-words"><code>{target.commit.hash}</code> · {target.commit.message}</p>
+    {error ? <p role="alert">{error}</p> : !rows ? <p role="status">{tx("正在检查泳道…")}</p> :
+      <ul>{target.lanes.map((lane, i) => {
+        const row = rows[i];
+        const [Icon, label, detail] = coverageStatus(row);
+        return <li key={lane.name} className="gk-coverage-row">
+          <code className="gk-coverage-name" title={lane.name + "\n" + lane.head}>{lane.name}</code>
+          <span className="gk-coverage-badge" data-kind={row.kind} title={detail}>
+            <Icon size={13} aria-hidden="true" />{label}
+            {row.kind === "equivalent" && <code>{detail}</code>}
+            {row.kind === "unmatched" && commonCount === undefined && <small>{tf("已查 {0}", row.searched)}</small>}
+          </span>
+        </li>;
+      })}</ul>}
+    {commonCount !== undefined && <p className="gk-coverage-note">{tf("未命中的泳道各检查了 {0} 个非合并提交。", commonCount)}</p>}
+    {rows?.map((row, i) => row.kind === "unavailable" || row.kind === "ancestryOnly"
+      ? <p className="gk-coverage-note" key={target.lanes[i].name}>{target.lanes[i].name} · {coverageStatus(row)[2]}</p> : null)}
+    <p className="text-xs" style={{ color: theme.textSec }}>{tx("按打开时的本地历史检查。等价补丁表示曾出现相同变更，之后可能已被撤销。")}</p>
+  </Modal>;
+}
+
 type CtxItem =
   | { sep: true }
   | { sep?: false; label: string; Icon?: React.ElementType; danger?: boolean; onClick: () => void };
@@ -5342,6 +5139,7 @@ export default function App() {
   const [historyReadPath, setHistoryReadPath] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const [checkoutTarget, setCheckoutTarget] = useState<{ branch: string; dirty: boolean } | null>(null);
+  const [coverage, setCoverage] = useState<CoverageTarget | null>(null);
   const [cherryTarget, setCherryTarget] = useState<{ path: string; commit: Commit } | null>(null);
   const [cherryConflict, setCherryConflict] = useState<{ path: string; commit: Commit; target: string; files: string[] } | null>(null);
   const cherryPreflightRequest = useRef(0);
@@ -5563,7 +5361,7 @@ export default function App() {
   })), [branches, view?.trackingBranches]);
   const lanesCommits = useMemo(() => commits.filter((c) => !c.isStash && !c.otherRefsOnly).map((c) => ({
     hash: c.fullHash, short: c.hash, message: c.message, author: c.author.name,
-    initials: c.author.initials, color: c.author.color, date: c.date, parents: c.parents,
+    authorEmail: c.author.email, initials: c.author.initials, color: c.author.color, date: c.date, parents: c.parents,
   })), [commits]);
   // One row per path for lane 1's working area: the unstaged state wins, and
   // `staged` says whether any part of it is already in the index.
@@ -5652,7 +5450,7 @@ export default function App() {
     setStashFilesReading({ path: activeProject.path, index: s.index });
     openDetail();
     try {
-      const files = await stashFiles(activeProject.path, s.index);
+      const files = await stashFiles(activeProject.path, s.hash);
       if (requestId !== stashDiffRequestRef.current) return;
       setSelectedStash({ ...s, files });
       setStashFilesReading(null);
@@ -5660,7 +5458,7 @@ export default function App() {
       if (first) {
         setSelectedStashFile(first);
         try {
-          const diff = await stashFileDiff(activeProject.path, s.index, first.path);
+          const diff = await stashFileDiff(activeProject.path, s.hash, first.path);
           if (requestId === stashDiffRequestRef.current)
             setSelectedStashFile((current) => current?.path === first.path ? { ...current, diff } : current);
         } catch {
@@ -5678,7 +5476,7 @@ export default function App() {
     setSelectedStashFile(file ? { ...file, diffError: false } : null);
     if (file && file.diff === undefined && activeProject && selectedStash) {
       try {
-        const diff = await stashFileDiff(activeProject.path, selectedStash.index, file.path);
+        const diff = await stashFileDiff(activeProject.path, selectedStash.hash, file.path);
         if (requestId === stashDiffRequestRef.current)
           setSelectedStashFile((current) => current?.path === file.path ? { ...current, diff } : current);
       } catch {
@@ -5747,7 +5545,7 @@ export default function App() {
   };
   useEffect(() => {
     setMergeOpen(false); setOperationContinueRequest(null);
-    setCherryTarget(null); setCherryConflict(null); cherryPreflightRequest.current++;
+    setCoverage(null); setCherryTarget(null); setCherryConflict(null); cherryPreflightRequest.current++;
   }, [path]);
   useEffect(() => {
     let cancelled = false;
@@ -6103,9 +5901,10 @@ export default function App() {
           return;
         }
         const statusPromise = requestWorkingStatusRef.current(path, false, true);
+        const branchesRead = loadBranches(path, true);
         const [historyBranches, remoteList, commitList, working] = await Promise.all([
-          loadBranches(path, true),
-          loadRemotes(path),
+          branchesRead,
+          loadRemotes(path, branchesRead),
           loadHistory(path),
           statusPromise,
         ]);
@@ -6169,9 +5968,9 @@ export default function App() {
     if (!activeProject) return;
     const p = activeProject.path;
     const originUrl = remotes.find((r) => r.name === "origin")?.url ?? remotes[0]?.url ?? "";
-    const resolved = await resolveRemoteToken(originUrl, tx("推送标签"));
+    const resolved = await resolveRemoteAccount(originUrl, tx("推送标签"));
     if (!resolved) return; // account picker cancelled — don't create the tag either
-    const token = resolved.token;
+    const ghAccount = resolved.account;
     setTagBusy(true);
     const tid = toast.loading(tf("正在创建并推送标签 {0}…", name));
     try {
@@ -6184,7 +5983,7 @@ export default function App() {
     realCache.current.delete(p);
     setReloadTick((n) => n + 1);
     try {
-      await pushTag(p, name, token);
+      await pushTag(p, name, ghAccount);
       toast.success(tf("标签 {0} 已创建并推送", name), { id: tid });
     } catch (e) {
       toast.error(tf("标签 {0} 已创建，但推送失败：{1}", name, e), { id: tid });
@@ -6222,23 +6021,23 @@ export default function App() {
     } catch (e) { toast.error(tf("储藏失败：{0}", e), { id: tid }); }
     finally { setStashBusy(false); }
   };
-  const doStashApply = async (index: number) => {
+  const doStashApply = async ({ index, hash }: Stash) => {
     if (!canChangeBranchState()) return;
     if (!activeProject || gitBusy || busyLabel) return;
     const p = activeProject.path;
     const tid = toast.loading(tx("正在应用储藏…"));
     try {
-      await stashApply(p, index);
+      await stashApply(p, index, hash);
       realCache.current.delete(p);
       setReloadTick((n) => n + 1);
       toast.success(tf("已应用 stash@{{0}}", index), { id: tid });
     } catch (e) { toast.error(tf("应用储藏失败：{0}", e), { id: tid }); }
   };
-  const doStashDrop = async (index: number) => {
+  const doStashDrop = async ({ index, hash }: Stash) => {
     if (!activeProject || gitBusy || busyLabel) return;
     const p = activeProject.path;
     try {
-      await stashDrop(p, index);
+      await stashDrop(p, index, hash);
       // Indices shift after a drop; if the dropped stash was open, close its detail.
       if (selectedStash?.index === index) {
         setSelectedStash(null); setSelectedStashFile(null); closeDetail();
@@ -6253,7 +6052,7 @@ export default function App() {
   // remote-auth actions (push/pull/fetch/tag/PR) prompt to choose one, unless
   // this project has a remembered choice (ticked in the picker, managed in
   // 设置 › 项目配置). `chooseAccount` returns a promise the modal resolves;
-  // `resolveRemoteToken` wraps candidate selection + non-interactive fallback,
+  // `resolveRemoteAccount` wraps candidate selection + non-interactive fallback,
   // returning null only when the user cancels the picker.
   const [acctPicker, setAcctPicker] = useState<
     { action: string; accounts: GithubAccount[]; canRemember: boolean;
@@ -6262,24 +6061,25 @@ export default function App() {
   const chooseAccount = (accounts: GithubAccount[], action: string, canRemember: boolean) =>
     new Promise<{ account: GithubAccount; remember: boolean } | null>(
       (resolve) => setAcctPicker({ action, accounts, canRemember, resolve }));
-  const resolveRemoteToken = async (
+  const accountOptions = (remoteUrl: string) => {
+    const accounts = requestRepository(remoteUrl, readGlabInstance()) ? [] : githubCandidates(remoteUrl);
+    const key = activeProject?.path ?? "";
+    const selected = accounts.length === 1 ? accounts[0] : accounts.find(a => a.id === loadProjectAccountId(key));
+    return { accounts, selected, key };
+  };
+  const resolveRemoteAccount = async (
     remoteUrl: string,
     action: string,
-  ): Promise<{ token?: string; account?: GithubAccount } | null> => {
-    if (requestRepository(remoteUrl, readGlabInstance())) return {};
-    const cands = githubCandidates(remoteUrl);
+  ): Promise<{ account?: GithubAccount } | null> => {
+    const { accounts: cands, selected, key } = accountOptions(remoteUrl);
+    if (selected) return { account: selected };
     if (cands.length >= 2) {
-      const key = activeProject?.path ?? "";
-      // A remembered account only applies while it still matches this remote.
-      const saved = key ? cands.find((a) => a.id === loadProjectAccountId(key)) : undefined;
-      if (saved) return { token: saved.token, account: saved };
       const chosen = await chooseAccount(cands, action, !!key);
       if (!chosen) return null; // user cancelled
       if (chosen.remember && key) saveProjectAccountId(key, chosen.account.id);
-      return { token: chosen.account.token, account: chosen.account };
+      return { account: chosen.account };
     }
-    if (cands.length === 1) return { token: cands[0].token, account: cands[0] };
-    return { token: pickRemoteToken(remoteUrl) };
+    return {};
   };
 
   // Pin the originating project, including any successfully created remote.
@@ -6309,7 +6109,7 @@ export default function App() {
       }
       const repo = target.created?.repo ?? await (account.provider === "gitlab"
         ? gitlabCreateRepo(account.url, name, isPrivate, description)
-        : githubCreateRepo(account.url, account.token, name, isPrivate, description));
+        : githubCreateRepo(account.url, account, name, isPrivate, description));
       const created = target.created ?? { account, repo, name, isPrivate, description };
       pendingCreatedRemotes.current.set(p, created);
       setCreateRepoTarget((current) => current?.path === p ? { ...current, created } : current);
@@ -6324,7 +6124,7 @@ export default function App() {
       if (target.hasHead && current.has_head) {
         if (current.current_branch !== info.current_branch) throw new Error(tx("仓库状态已变化，请重新点击推送。"));
         toast.loading(tx("仓库已创建,正在推送…"), { id: tid });
-        await push(p, account.provider === "gitlab" ? undefined : account.token);
+        await push(p, account.provider === "gitlab" ? undefined : account);
         toast.success(tx("仓库已创建并推送"), { id: tid, description: repo.htmlUrl });
       } else {
         toast.success(tx("远程仓库已创建并连接；请先提交文件，再点击推送。"), { id: tid, description: repo.htmlUrl });
@@ -6378,9 +6178,9 @@ export default function App() {
       const target = await forcePushTarget(activeProject.path);
       const remoteUrl = remotes.find((r) => r.name === target.remote)?.url;
       if (!remoteUrl) throw new Error(tx("找不到当前分支的推送远端。"));
-      const resolved = await resolveRemoteToken(remoteUrl, tx("强制推送"));
+      const resolved = await resolveRemoteAccount(remoteUrl, tx("强制推送"));
       if (!resolved) return;
-      setForcePushRequest({ path: activeProject.path, project: activeProject.name, branch: target.branch, token: resolved.token });
+      setForcePushRequest({ path: activeProject.path, project: activeProject.name, branch: target.branch, ghAccount: resolved.account });
     } catch (e) { toast.error(String(e)); }
   };
 
@@ -6437,7 +6237,7 @@ export default function App() {
       context: { project: request.project, path: request.path, branch: request.branch },
     });
     try {
-      const backupRef = await forcePush(request.path, preview, request.token);
+      const backupRef = await forcePush(request.path, preview, request.ghAccount);
       realCache.current.delete(request.path);
       if (activePathRef.current === request.path) setReloadTick((n) => n + 1);
       setForcePushRequest(null);
@@ -6480,7 +6280,9 @@ export default function App() {
     choosingSyncAccount.current = true;
     let resolved;
     try {
-      resolved = await resolveRemoteToken(originUrl, verbs[kind]);
+      const url = kind === "push" ? (await readPushInfo(p).catch(() => null))?.accountUrl ?? "" : originUrl;
+      if (activePathRef.current !== p) return;
+      resolved = await resolveRemoteAccount(url, verbs[kind]);
     } catch (error) {
       toast.error(String(error));
       return;
@@ -6489,7 +6291,7 @@ export default function App() {
     }
     if (!resolved || activePathRef.current !== p || gitBusyRef.current) return;
     gitBusyRef.current = kind;
-    const token = resolved.token;
+    const ghAccount = resolved.account;
     const opId = crypto.randomUUID();
     gitOpId.current = opId;
     beginOperationDisplay({
@@ -6510,7 +6312,7 @@ export default function App() {
       let needsAttention = false;
       let mergeUpstream: string | undefined;
       if (kind === "fetch") {
-        const s = await fetchAll(p, token, opId, updateOperationProgress);
+        const s = await fetchAll(p, ghAccount, opId, updateOperationProgress);
         const parts: string[] = [];
         if (s.synced.length) parts.push(tf("已同步 {0} 个分支：{1}", s.synced.length, s.synced.join("、")));
         if (s.dirtySkipped) parts.push(tx("当前分支有未提交更改,已跳过"));
@@ -6520,8 +6322,8 @@ export default function App() {
         // Only the checked-out branch can be merged from here; offer its upstream.
         const current = branches.find((b) => b.current);
         if (current && s.diverged.includes(current.name)) mergeUpstream = current.remote;
-      } else if (kind === "pull") await pull(p, token, opId, updateOperationProgress);
-      else await push(p, token);
+      } else if (kind === "pull") await pull(p, ghAccount, opId, updateOperationProgress);
+      else await push(p, ghAccount);
       if (needsAttention) {
         // Not a clean success: something was left for the user to resolve.
         toast.warning(tf("{0}完成", verbs[kind]), {
@@ -6544,7 +6346,7 @@ export default function App() {
         outcomePhase = String(e);
         if (kind === "push" && activePathRef.current === p
           && /non-fast-forward|\(fetch first\)|tip of your current branch is behind/i.test(outcomePhase)) {
-          setForcePushRequest({ path: p, project: activeProject.name, branch: currentBranch, token });
+          setForcePushRequest({ path: p, project: activeProject.name, branch: currentBranch, ghAccount });
         }
       }
     } finally {
@@ -6613,6 +6415,37 @@ export default function App() {
     void invoke("mr_set_notifications", { enabled: mrNotifications }).catch(error => toast.error(String(error)));
   }, [mrNotifications]);
   const mr = useMergeRequests({url: glabInstance, credentialRevision, language});
+  const [githubSelected, setGithubSelected] = useState(false);
+  const openGithubInbox = useRef(() => {});
+  openGithubInbox.current = () => { setGithubSelected(true); mr.openList(); };
+  const linkedGithub = useMemo(() => loadGithubAccounts(), [credentialRevision]);
+  const [githubCache, setGithubCache] = useState<GithubInboxAccount[]>([]);
+  const githubAccounts = linkedGithub.map(({ url, login }) => githubCache.find(a =>
+    a.url === url && a.login.toLowerCase() === login.toLowerCase()) ?? { url, login, items: null, error: null });
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let revision = 0;
+    const read = async () => {
+      const request = ++revision;
+      try {
+        const accounts = await invoke<GithubInboxAccount[]>("github_review_inbox");
+        if (!disposed && request === revision) setGithubCache(accounts);
+      } catch (cause) { if (!disposed) toast.error(String(cause)); }
+    };
+    const notices = listen<{title: string; description: string}>("github-review-notice", ({ payload }) => {
+      if (!disposed && mrNotificationsRef.current) toast.info(payload.title, { description: translateNativeMessage(payload.description),
+        action: { label: tx("查看待处理请求"), onClick: () => openGithubInbox.current() } });
+    });
+    const updates = listen("github-review-inbox-changed", () => { if (!disposed) void read(); });
+    void Promise.all([notices, updates]).then(async () => {
+      if (disposed) return;
+      await invoke("github_review_configure", { accounts: linkedGithub.map(({ url, login }) => ({ url, login })),
+        english: language === "en", enabled: mrNotifications });
+      if (!disposed) await read();
+    }).catch(error => { if (!disposed) toast.error(String(error)); });
+    return () => { disposed = true; for (const sub of [notices, updates]) void sub.then(stop => stop()).catch(() => {}); };
+  }, [linkedGithub, language, mrNotifications]);
   const inboxKey = mr.key;
   const inboxEnabled = mr.enabled;
   const inboxRef = useRef(mr);
@@ -6727,7 +6560,7 @@ export default function App() {
       config: dailyCheck,
       projects: JSON.parse(checkProjectsKey),
       credentials: {
-        github: loadGithubAccounts().map((a) => ({ id: a.id, host: a.url ? hostOf(a.url).split(":")[0] : "", token: a.token })),
+        github: loadGithubAccounts(),
         preferences: loadPrefMap(ACCOUNT_PREFS),
       },
     }).then((snapshot) => applyCheckSnapshot.current(snapshot)).catch((error) => toast.error(tf("保存定时检查设置失败：{0}", error)));
@@ -7302,10 +7135,10 @@ export default function App() {
   const prConnection = useMemo<RequestConnection | null>(() => {
     if (!prUrl || !path) return null;
     const cli = readGlabInstance();
-    if (cli && requestRepository(prUrl, cli)) return { provider: "gitlab", instanceUrl: cli, remoteUrl: prUrl, token: "", useGlab: true };
-    const accounts = matchingPRAccounts(prUrl);
+    if (cli && requestRepository(prUrl, cli)) return { provider: "gitlab", instanceUrl: cli, remoteUrl: prUrl, useGlab: true };
+    const accounts = githubCandidates(prUrl);
     const account = accounts.find(a => a.id === accountChoice) ?? accounts.find(a => a.id === loadProjectAccountId(path)) ?? (accounts.length === 1 ? accounts[0] : null);
-    return account ? { provider: "github", instanceUrl: account.url, token: account.token, remoteUrl: prUrl } : null;
+    return account ? { provider: "github", instanceUrl: account.url, ghAccount: account, remoteUrl: prUrl } : null;
   }, [prUrl, path, accountChoice, credentialRevision]);
   const latestConnection = useRef(prConnection);
   latestConnection.current = prConnection;
@@ -7316,7 +7149,7 @@ export default function App() {
   const { requests: laneRequests, refresh: refreshLaneRequest } = useLaneRequests(hasHead ? prConnection : null, laneRequestBranches,
     mr.snapshot?.items, mr.snapshot?.instanceUrl ?? (glabInstance || "https://gitlab.com"));
   const requestSettingsSection = useMemo(() => prConnection?.provider
-    ?? (requestRepository(prUrl, "https://github.com") || (prUrl && matchingPRAccounts(prUrl).length) ? "github" : "gitlab"),
+    ?? (requestRepository(prUrl, "https://github.com") || (prUrl && githubCandidates(prUrl).length) ? "github" : "gitlab"),
     [prConnection, prUrl, credentialRevision]);
   const term = requestSettingsSection === "github" ? tx("拉取请求") : tx("合并请求");
   const openRequest = async (item: PlatformRequest) => {
@@ -7335,7 +7168,7 @@ export default function App() {
   const requestCreatePR = async (chooseSource = false, source?: string, target?: string) => {
     if (!path || !prRemote) return;
     if (!prConnection) {
-      const accounts = matchingPRAccounts(prUrl);
+      const accounts = githubCandidates(prUrl);
       if (accounts.length > 1) {
         const choice = await chooseAccount(accounts, term, true);
         if (!choice || !stillHere()) return;
@@ -7363,7 +7196,7 @@ export default function App() {
     if (existing) { await openRequest(existing); currentRequest.refresh(); return true; }
     if (publish) {
       await runRepoMutation(path, tf("正在推送 {0}…", source), () => invoke("push_request_branch", {
-        path, remote: prRemote.name, remoteUrl: prUrl, source, expectedHead: head, token: prConnection.token || null,
+        path, remote: prRemote.name, remoteUrl: prUrl, source, expectedHead: head, ghAccount: prConnection.ghAccount ?? null,
       }));
       if (!stillHere()) return false;
     }
@@ -7470,7 +7303,7 @@ export default function App() {
                     <X size={14} />
                   </button>
                 </div>
-                <div key={viewChanges ? "changes" : selectedStash ? `stash-${selectedStash.index}` : selectedCommit?.hash ?? "empty"}
+                <div key={viewChanges ? "changes" : selectedStash ? `stash-${selectedStash.hash}` : selectedCommit?.hash ?? "empty"}
                   className="flex-1 flex overflow-hidden gk-detail-in">
                   {viewChanges ? (
                     <>
@@ -7505,8 +7338,8 @@ export default function App() {
                       onExpand={openExpandedDiff}
                       repoPath={isReal ? path ?? "" : ""}
                       filesLoading={!!stashFilesReading && stashFilesReading.path === path && stashFilesReading.index === selectedStash.index}
-                      onApply={() => doStashApply(selectedStash.index)}
-                      onDrop={() => doStashDrop(selectedStash.index)} />
+                      onApply={() => doStashApply(selectedStash)}
+                      onDrop={() => doStashDrop(selectedStash)} />
                   ) : selectedCommit ? (
                     <>
                     <div className="flex-1 min-w-0 min-h-0" style={{ display: fileTrace ? "none" : "flex" }} aria-hidden={!!fileTrace}>
@@ -7550,7 +7383,7 @@ export default function App() {
     if (remote.url === prUrl) refreshLaneRequest(summary.sourceBranch, summary.id);
     // Fetch failure must not turn a confirmed merge into a failed submission.
     void invoke("git_refresh_remote_branches", {
-      path, remote: remote.name, expectedUrl: remote.url, token: null,
+      path, remote: remote.name, expectedUrl: remote.url, ghAccount: null,
     }).then(() => {
       realCache.current.delete(path);
       if (activePathRef.current === path) setReloadTick(n => n + 1);
@@ -7616,24 +7449,59 @@ export default function App() {
     if (!request) return;
     void openRequest(laneRequestItem(request, branch)).catch((error) => toast.error(tf("打开请求失败：{0}", error)));
   };
-  const lanesInbox = useMemo(() => ({
-    configured: mr.enabled,
-    total: mr.snapshot?.lastCheckedAt != null ? mr.snapshot.total : null,
-    failed: !!(mr.syncError || mr.snapshot?.error),
+  const pushHintKey = JSON.stringify([path, currentBranch, reloadTick, credentialRevision, language]);
+  const [pushHint, setPushHint] = useState<{ key: string; text: string } | null>(null);
+  const pushHintRequest = useRef(0);
+  const inspectPush = async () => {
+    if (!path || !dataReady || switching) return;
+    const request = ++pushHintRequest.current;
+    const show = (text: string) => {
+      if (request === pushHintRequest.current && activePathRef.current === path) setPushHint({ key: pushHintKey, text });
+    };
+    show(tx("正在读取推送目标…"));
+    try {
+      const info = await readPushInfo(path);
+      const destination = info.destination ? info.remote + "/" + info.destination : tf("{0}（由 Git 推送配置决定）", info.remote);
+      const route = info.branch + " → " + destination;
+      const display = (identity: string) => show(route + "\n" + tf("认证：{0}", identity));
+      const url = info.accountUrl ?? "";
+      if (info.transport === "ssh") return display(tx("SSH 密钥"));
+      if (info.transport === "multiple") return display(tx("多个推送地址，按地址认证"));
+      if (url && requestRepository(url, glabInstance)) {
+        display(tx("正在读取 glab 账号…"));
+        try {
+          const login = await invoke<string>("glab_account", { instanceUrl: glabInstance });
+          display("@" + login + " · " + new URL(glabInstance).host);
+        } catch { display(tx("glab 账号未确认")); }
+        return;
+      }
+      const { accounts, selected } = accountOptions(url);
+      display(selected ? "@" + selected.login + " · " + new URL(selected.url).host
+        : accounts.length > 1 ? tx("推送时选择账号") : tx("由 Git 配置决定"));
+    } catch { show(tx("无法确定推送目标，请检查 Git 配置")); }
+  };
+  const githubCount = githubAccounts.reduce((sum, account) => sum + (account.items?.length ?? 0), 0);
+  const inboxCount = (mr.snapshot?.total ?? 0) + githubCount;
+  const lanesInbox = {
+    configured: mr.enabled || githubAccounts.length > 0,
+    total: inboxCount || (githubAccounts.some(a => a.items === null) || (mr.enabled && mr.snapshot?.lastCheckedAt == null) ? null : 0),
+    failed: !inboxCount && !!(mr.syncError || mr.snapshot?.error || githubAccounts.some(a => a.error)),
     unread: mr.snapshot?.unseenIds.length ?? 0,
     anchorRef: mr.anchorRef as { current: HTMLElement | null },
     open: mr.listOpen,
     onToggle: mr.toggleList,
-  }), [mr.enabled, mr.syncError, mr.snapshot, mr.anchorRef, mr.listOpen, mr.toggleList]);
+  };
 
   // Branch and commit actions for the lanes context menus.
   const laneItem = (item: CtxItem): LaneMenuItem => item.sep ? "sep"
     : { label: item.label, danger: item.danger, onClick: item.onClick,
         icon: item.Icon ? <item.Icon size={14} aria-hidden="true" /> : undefined };
-  const laneCommitMenu = (hash: string): LaneMenuItem[] => {
+  const laneCommitMenu = (hash: string, _lane: string, visible: CoverageTarget["lanes"]): LaneMenuItem[] => {
     const commit = commits.find((c) => c.fullHash === hash);
     if (!commit) return [];
     const items: CtxItem[] = [
+      ...(path && isReal && !commit.isStash ? [{ label: tx("查看提交在哪些泳道"), Icon: GitBranch,
+        onClick: () => setCoverage({ path, commit, lanes: visible }) } as CtxItem] : []),
       ...(isReal && !commit.isStash ? [{ label: tx("Cherry-pick 到当前分支"), Icon: GitCommit, onClick: () => requestCherryPick(commit) } as CtxItem] : []),
       { label: tx("复制提交哈希"), Icon: Copy, onClick: () => { void copyWithToast(commit.fullHash, tx("提交哈希")); } },
       { label: tx("复制提交信息"), Icon: Copy, onClick: () => { void copyWithToast(commit.message, tx("提交信息")); } },
@@ -7770,6 +7638,7 @@ export default function App() {
             onCheckout={(branch) => { void requestCheckout(branch); }}
             onFetch={gitAvailable && dataReady && !switching && remotes.length > 0 ? () => runGitAction("fetch") : undefined}
             onPull={hasHead && dataReady && !switching && operationKnown && !activeRepoOperation && remotes.length > 0 ? () => runGitAction("pull") : undefined}
+            pushHint={pushHint?.key === pushHintKey ? pushHint.text : undefined} onInspectPush={inspectPush}
             onPush={activeProject && dataReady && !switching && remotes.length > 0 ? () => runGitAction("push") : undefined}
             onOpenChanges={openChangesPanel} changesOpen={changesDrawerOpen} onOpenCommit={openLaneCommit}
             onOpenSettings={() => { setSettingsSection("identity"); setSettingsOpen(true); }}
@@ -7780,7 +7649,11 @@ export default function App() {
             createRequestLabel={tf("创建{0}", term)}
             drawer={mr.selectedId !== null ? <LanesRequestDrawer onClose={mr.backWorkspace}>{mrDetail}</LanesRequestDrawer> : detailPanel} />
           <MergeRequestPopover theme={theme} snapshot={mr.snapshot} open={mr.listOpen} repository={requestRepository(prRemote?.url ?? "", glabInstance)}
-            configured={mr.enabled} error={mr.syncError} anchorRef={mr.anchorRef} onClose={mr.closeList}
+            githubAccounts={githubAccounts} githubSelected={githubAccounts.length > 0 && (githubSelected || !mr.enabled)}
+            onProvider={setGithubSelected} onOpenGithub={(account, item) => {
+              const target = account.url + "/" + item.repository.split("/").map(encodeURIComponent).join("/") + "/pull/" + item.number;
+              void openPlatformRequest(target, account.url, "github").catch(error => toast.error(tf("打开请求失败：{0}", error)));
+            }} configured={mr.enabled} error={mr.syncError} anchorRef={mr.anchorRef} onClose={mr.closeList}
             onSelect={(mrId) => { setDiffExpanded(false); setDetailOpen(false); void mr.select(mrId); }} onRefresh={mr.refresh}
             onConfigure={() => { mr.closeList(); setSettingsSection("gitlab"); setSettingsOpen(true); }} />
         </div>
@@ -7803,7 +7676,7 @@ export default function App() {
             onSelect={(commit) => {
               setSearchOpen(false);
               if (commit.isStash) {
-                void openStash({ index: commit.stashIndex ?? 0, message: commit.message,
+                void openStash({ index: commit.stashIndex ?? 0, hash: commit.fullHash, message: commit.message,
                   branch: commit.stashBranch ?? "", date: commit.date });
                 return;
               }
@@ -7889,6 +7762,7 @@ export default function App() {
             onConfirm={doCreateAndPushTag} />
         ) : null}</DialogPresence>
 
+        <DialogPresence>{coverage && coverage.path === path ? <CommitCoverageDialog target={coverage} onClose={() => setCoverage(null)} /> : null}</DialogPresence>
         <DialogPresence>{checkoutTarget ? (
           <Modal title={tf("切换到 {0}", checkoutTarget.branch)} Icon={GitBranch}
             onClose={() => setCheckoutTarget(null)} width={440}

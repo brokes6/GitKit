@@ -43,8 +43,8 @@ pub struct Project {
 #[derive(Clone, Deserialize)]
 pub struct Account {
     id: String,
-    host: String,
-    token: String,
+    #[serde(flatten)]
+    account: crate::gh::GhAccount,
 }
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,39 +53,16 @@ pub struct Credentials {
     preferences: std::collections::HashMap<String, String>,
 }
 impl Credentials {
-    fn token_for(&self, path: &str, remote: &str) -> Option<String> {
-        let host = if remote.starts_with("https://") || remote.starts_with("http://") {
-            reqwest::Url::parse(remote)
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_owned))
-                .unwrap_or_default()
-        } else {
-            remote
-                .split_once('@')
-                .and_then(|(_, rest)| rest.split([':', '/']).next())
-                .unwrap_or_default()
-                .to_owned()
-        };
-        if host.is_empty() {
-            return None;
-        }
-        let candidates: Vec<_> = self
-            .github
-            .iter()
-            .filter(|a| {
-                if a.host.is_empty() {
-                    host == "github.com" || host.ends_with(".github.com")
-                } else {
-                    host == a.host
-                }
-            })
-            .collect();
+    fn account_for(&self, path: &str, remote: &str) -> Option<crate::gh::GhAccount> {
+        let web = git::remote_web_url(remote)?;
+        let origin = reqwest::Url::parse(&web).ok()?.origin().ascii_serialization();
+        let candidates: Vec<_> = self.github.iter().filter(|a| a.account.url == origin).collect();
         let preferred = self.preferences.get(path);
         candidates
             .iter()
             .find(|a| Some(&a.id) == preferred)
             .or_else(|| candidates.first())
-            .map(|a| a.token.clone())
+            .map(|a| a.account.clone())
     }
 }
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -456,19 +433,11 @@ async fn run(
             else {
                 return Ok(None);
             };
-            let token = credentials.token_for(&project.path, &remote.url);
-            let result = git::check_updates(
+            git::check_updates(
                 project.path.clone(),
-                token.clone(),
+                credentials.account_for(&project.path, &remote.url),
                 Some((app.state::<CancelState>().inner().clone(), op_id)),
-            )
-            .await;
-            // Do not persist a credential if a helper included it in an error.
-            result.map(Some).map_err(|e| {
-                token
-                    .filter(|t| !t.is_empty())
-                    .map_or(e.clone(), |t| e.replace(&t, "[redacted]"))
-            })
+            ).await.map(Some)
         }
         .await;
         let mut inner = state.0.lock().unwrap();
@@ -710,7 +679,7 @@ mod tests {
     #[test]
     fn completed_results_survive_restart_and_sleep_without_duplicate_checks_or_credentials() {
         let mut inner = test_inner();
-        inner.credentials.github.push(Account { id: "fixture".into(), host: String::new(), token: "never-persist-this-secret".into() });
+        inner.credentials.github.push(Account { id: "fixture".into(), account: crate::gh::GhAccount { url: "https://github.com".into(), login: "never-persist-this-secret".into() } });
         let rows = vec![Row {
             id: "one".into(),
             name: "One".into(),
@@ -780,13 +749,11 @@ mod tests {
             github: vec![
                 Account {
                     id: "a".into(),
-                    host: String::new(),
-                    token: "first".into(),
+                    account: crate::gh::GhAccount { url: "https://github.com".into(), login: "first".into() },
                 },
                 Account {
                     id: "b".into(),
-                    host: String::new(),
-                    token: "preferred".into(),
+                    account: crate::gh::GhAccount { url: "https://github.com".into(), login: "preferred".into() },
                 },
             ],
             preferences: [("repo".into(), "b".into())].into(),
@@ -794,18 +761,18 @@ mod tests {
         };
         assert_eq!(
             credentials
-                .token_for("repo", "git@github.com:org/repo.git")
-                .as_deref(),
+                .account_for("repo", "git@github.com:org/repo.git")
+                .as_ref().map(|a| a.login.as_str()),
             Some("preferred")
         );
         assert_eq!(
             credentials
-                .token_for("other", "https://github.com/org/repo")
-                .as_deref(),
+                .account_for("other", "https://github.com/org/repo")
+                .as_ref().map(|a| a.login.as_str()),
             Some("first")
         );
         assert_eq!(
-            credentials.token_for("repo", "https://unrelated.example/repo"),
+            credentials.account_for("repo", "https://unrelated.example/repo"),
             None
         );
     }

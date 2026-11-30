@@ -443,7 +443,7 @@ fn branch_switch_and_stash_actions_do_not_destroy_a_resolved_pending_merge() {
     assert!(runtime.block_on(crate::git::git_checkout_sync(repo.path().into(), "same-head".into(), preview.head.clone())).is_err());
     assert!(runtime.block_on(crate::git::git_create_branch(repo.path().into(), "new".into(), "HEAD".into(), true)).is_err());
     assert!(runtime.block_on(crate::git::git_stash_push(repo.path().into(), "stash".into(), None, None)).is_err());
-    assert!(runtime.block_on(crate::git::git_stash_apply(repo.path().into(), 0)).is_err());
+    assert!(runtime.block_on(crate::git::git_stash_apply(repo.path().into(), 0, preview.head.clone())).is_err());
     assert!(runtime.block_on(crate::git::git_cherry_pick(repo.path().into(), preview.source_head.clone(), Some("same-head".into()), false)).is_err());
     assert_eq!(repo.state().revision, revision);
     assert_eq!(repo.git(&["branch", "--show-current"]).trim(), "main");

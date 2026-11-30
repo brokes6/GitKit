@@ -346,7 +346,7 @@ fn reconcile_reviews(
     (true, notice)
 }
 
-fn system_notification(app: &tauri::AppHandle, title: &str, body: &str) -> Result<(), ApiError> {
+pub(crate) fn system_notification(app: &tauri::AppHandle, title: &str, body: &str) -> Result<(), ApiError> {
     app.notification()
         .builder()
         .title(title)
@@ -1722,9 +1722,9 @@ pub fn mr_set_notifications(state: tauri::State<'_, MrState>, enabled: bool) -> 
 #[tauri::command]
 pub fn mr_test_notification(app: tauri::AppHandle, english: bool) -> Result<(), ApiError> {
     let (title, body) = if english {
-        ("GitKit notifications are working", "You'll be notified when a GitLab merge request needs your review or is assigned to you.")
+        ("GitKit notifications are working", "This is a test notification from GitKit.")
     } else {
-        ("GitKit 通知已可用", "有 GitLab 合并请求待你审阅或指派给你时，会在这里提醒。")
+        ("GitKit 通知已可用", "这是一条来自 GitKit 的测试通知。")
     };
     system_notification(&app, title, body)
 }

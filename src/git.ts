@@ -318,6 +318,8 @@ export function repoNameFromUrl(url: string): string {
   return name || "repo";
 }
 
+export interface GhAccount { url: string; login: string }
+
 /** One streamed progress update from a running clone. `percent` is null on lines
  *  that carry no percentage (kept in sync with Rust's CloneProgress). */
 export interface CloneProgress {
@@ -334,10 +336,11 @@ export async function cloneRepo(
   dest: string,
   token: string | undefined,
   onProgress: (p: CloneProgress) => void,
+  ghAccount?: GhAccount,
 ): Promise<string> {
   const channel = new Channel<CloneProgress>();
   channel.onmessage = onProgress;
-  return invoke<string>("git_clone", { url, dest, token: token ?? null, onProgress: channel });
+  return invoke<string>("git_clone", { url, dest, ghAccount, token: token ?? null, onProgress: channel });
 }
 
 export async function loadBranches(path: string, includeRemote = false): Promise<Branch[]> {
@@ -459,14 +462,14 @@ export function historyBranchContext(commit: Commit, previous?: Commit): string 
 
 interface RRemote { name: string; url: string }
 
-export async function loadRemotes(path: string): Promise<Remote[]> {
+export async function loadRemotes(path: string, branchesRead = loadBranches(path, true)): Promise<Remote[]> {
   const [remotes, branches] = await Promise.all([
     invoke<RRemote[]>("git_remotes", { path }),
-    invoke<RBranch[]>("git_branches", { path }),
+    branchesRead,
   ]);
   const byRemote = new Map<string, string[]>();
   for (const b of branches) {
-    if (!b.is_remote || b.name.endsWith("/HEAD")) continue;
+    if (!b.isRemote || b.name.endsWith("/HEAD")) continue;
     const slash = b.name.indexOf("/");
     if (slash < 0) continue;
     const rem = b.name.slice(0, slash);
@@ -599,7 +602,7 @@ export async function loadFileBlame(path: string, hash: string, file: string): P
 
 export interface DepInfo { name: string; found: boolean; version: string; path: string }
 
-/** Probe the CLI dependencies GitKit relies on (git, git-lfs) on the app's PATH. */
+/** Probe the CLI dependencies available on the app's PATH. */
 export async function checkDeps(): Promise<DepInfo[]> {
   return invoke<DepInfo[]>("check_deps");
 }
@@ -715,18 +718,18 @@ export async function mergeTool(path: string, expectedRevision: string): Promise
   await invoke("git_merge_tool", { path, expectedRevision });
 }
 
-export interface StashEntry { index: number; message: string; branch: string; date: string }
+export interface StashEntry { hash: string; index: number; message: string; branch: string; date: string }
 export async function stashList(path: string): Promise<StashEntry[]> {
   return await invoke("git_stash_list", { path });
 }
-export async function stashApply(path: string, index: number): Promise<void> {
-  await invoke("git_stash_apply", { path, index });
+export async function stashApply(path: string, index: number, expected: string): Promise<void> {
+  await invoke("git_stash_apply", { path, index, expected });
 }
-export async function stashDrop(path: string, index: number): Promise<void> {
-  await invoke("git_stash_drop", { path, index });
+export async function stashDrop(path: string, index: number, expected: string): Promise<void> {
+  await invoke("git_stash_drop", { path, index, expected });
 }
-export async function stashFiles(path: string, index: number): Promise<CommitFile[]> {
-  const raw = await invoke<RFileStat[]>("git_stash_files", { path, index });
+export async function stashFiles(path: string, hash: string): Promise<CommitFile[]> {
+  const raw = await invoke<RFileStat[]>("git_stash_files", { path, hash });
   return raw.map((f) => ({
     path: f.path,
     status:
@@ -735,8 +738,8 @@ export async function stashFiles(path: string, index: number): Promise<CommitFil
     deletions: f.deletions,
   }));
 }
-export async function stashFileDiff(path: string, index: number, file: string): Promise<string> {
-  const d = await invoke<string>("git_stash_file_diff", { path, index, file });
+export async function stashFileDiff(path: string, hash: string, file: string): Promise<string> {
+  const d = await invoke<string>("git_stash_file_diff", { path, hash, file });
   return stripDiffHeader(d);
 }
 
@@ -784,26 +787,26 @@ export interface BranchRequestLookup {
 /**
  * Default branch and open PR/MR for `source`. Rejects when the lookup fails;
  * resolves with `requests: []` when there is none. `useGlab` (GitLab, HTTP(S)
- * root-path instances only) uses the GitLab CLI auth instead of `token`.
+ * root-path instances only) uses the GitLab CLI login.
  */
 export function lookupBranchRequest(args: {
-  provider: PlatformProvider; instanceUrl: string; remoteUrl: string; token?: string;
+  provider: PlatformProvider; instanceUrl: string; remoteUrl: string; ghAccount?: GhAccount;
   source: string; useGlab?: boolean;
 }): Promise<BranchRequestLookup> {
   return invoke<BranchRequestLookup>("lookup_branch_request", {
     provider: args.provider, instanceUrl: args.instanceUrl, remoteUrl: args.remoteUrl,
-    token: args.token ?? null, source: args.source, useGlab: args.useGlab ?? null,
+    ghAccount: args.ghAccount ?? null, source: args.source, useGlab: args.useGlab ?? null,
   });
 }
 
 /** Create a merge/pull request; resolves to its identity. Does not open the browser. */
 export async function createPullRequest(args: {
-  provider: PlatformProvider; instanceUrl: string; remoteUrl: string; token?: string;
+  provider: PlatformProvider; instanceUrl: string; remoteUrl: string; ghAccount?: GhAccount;
   source: string; target: string; title: string; description: string; useGlab?: boolean;
 }): Promise<PlatformRequest> {
   return invoke<PlatformRequest>("create_pull_request", {
     provider: args.provider, instanceUrl: args.instanceUrl, remoteUrl: args.remoteUrl,
-    token: args.token ?? null, source: args.source, target: args.target,
+    ghAccount: args.ghAccount ?? null, source: args.source, target: args.target,
     title: args.title, description: args.description, useGlab: args.useGlab ?? null,
   });
 }
@@ -931,26 +934,26 @@ export interface GitProgress {
  *  op so it can be cancelled with {@link cancelGitOp}. */
 export async function fetchAll(
   path: string,
-  token: string | undefined,
+  ghAccount: GhAccount | undefined,
   opId: string,
   onProgress: (p: GitProgress) => void,
 ): Promise<FetchSummary> {
   const channel = new Channel<GitProgress>();
   channel.onmessage = onProgress;
-  return await invoke<FetchSummary>("git_fetch", { path, token: token ?? null, opId, onProgress: channel });
+  return await invoke<FetchSummary>("git_fetch", { path, ghAccount: ghAccount ?? null, opId, onProgress: channel });
 }
 
 /** Pull the current branch, streaming progress via `onProgress`. `opId` identifies
  *  the op so it can be cancelled with {@link cancelGitOp}. */
 export async function pull(
   path: string,
-  token: string | undefined,
+  ghAccount: GhAccount | undefined,
   opId: string,
   onProgress: (p: GitProgress) => void,
 ): Promise<void> {
   const channel = new Channel<GitProgress>();
   channel.onmessage = onProgress;
-  await invoke("git_pull", { path, token: token ?? null, opId, onProgress: channel });
+  await invoke("git_pull", { path, ghAccount: ghAccount ?? null, opId, onProgress: channel });
 }
 
 /** A local branch sitting behind its upstream, as seen by an update check. */
@@ -970,8 +973,8 @@ export interface UpdateCheck {
 
 /** Fetch remote-tracking refs and report which local branches fell behind. Never
  *  moves a local branch — {@link syncLocal} is the explicit apply step. */
-export async function checkUpdates(path: string, token?: string): Promise<UpdateCheck> {
-  return await invoke<UpdateCheck>("git_check_updates", { path, token: token ?? null });
+export async function checkUpdates(path: string, ghAccount?: GhAccount): Promise<UpdateCheck> {
+  return await invoke<UpdateCheck>("git_check_updates", { path, ghAccount: ghAccount ?? null });
 }
 
 /** Fast-forward local branches onto the upstreams a previous check already fetched. */
@@ -989,8 +992,8 @@ export function isCancelled(err: unknown): boolean {
   return String(err).includes("__cancelled__");
 }
 
-export async function push(path: string, token?: string): Promise<void> {
-  await invoke("git_push", { path, token: token ?? null });
+export async function push(path: string, ghAccount?: GhAccount): Promise<void> {
+  await invoke("git_push", { path, ghAccount: ghAccount ?? null });
 }
 
 export interface ForcePushPreview {
@@ -1006,17 +1009,25 @@ export interface ForcePushPreview {
   remoteCommits: string[];
 }
 
+export interface PushInfo {
+  branch: string; remote: string; destination: string | null; accountUrl: string | null;
+  transport: "http" | "ssh" | "multiple" | "git";
+}
+export function readPushInfo(path: string): Promise<PushInfo> {
+  return invoke("git_push_info", { path });
+}
+
 export async function forcePushTarget(path: string): Promise<{ remote: string; branch: string }> {
   return await invoke("git_force_push_target", { path });
 }
 
-export async function forcePushPreview(path: string, token?: string): Promise<ForcePushPreview> {
-  return await invoke<ForcePushPreview>("git_force_push_preview", { path, token: token ?? null });
+export async function forcePushPreview(path: string, ghAccount?: GhAccount): Promise<ForcePushPreview> {
+  return await invoke<ForcePushPreview>("git_force_push_preview", { path, ghAccount: ghAccount ?? null });
 }
 
-export async function forcePush(path: string, preview: ForcePushPreview, token?: string): Promise<string> {
+export async function forcePush(path: string, preview: ForcePushPreview, ghAccount?: GhAccount): Promise<string> {
   return await invoke<string>("git_force_push", {
-    path, token: token ?? null, expectedRemote: preview.remote, expectedBranch: preview.branch,
+    path, ghAccount: ghAccount ?? null, expectedRemote: preview.remote, expectedBranch: preview.branch,
     expectedRemoteBranch: preview.remoteBranch,
     expectedLocalHead: preview.localHead, expectedRemoteHead: preview.remoteHead,
   });
@@ -1025,12 +1036,12 @@ export async function forcePush(path: string, preview: ForcePushPreview, token?:
 /** A newly created remote repository, with the URLs needed to connect it locally. */
 export interface CreatedRepo { cloneUrl: string; htmlUrl: string; fullName: string }
 
-/** Create a repo under the token's GitHub account. `instanceUrl` is "" for public github.com. */
+/** Create a repository under the selected GitHub CLI account. */
 export async function githubCreateRepo(
-  instanceUrl: string, token: string, name: string, isPrivate: boolean, description: string,
+  instanceUrl: string, ghAccount: GhAccount, name: string, isPrivate: boolean, description: string,
 ): Promise<CreatedRepo> {
   const r = await invoke<{ clone_url: string; html_url: string; full_name: string }>("github_create_repo",
-    { instanceUrl, token, name, private: isPrivate, description });
+    { instanceUrl, ghAccount, name, private: isPrivate, description });
   return { cloneUrl: r.clone_url, htmlUrl: r.html_url, fullName: r.full_name };
 }
 
@@ -1066,8 +1077,8 @@ export async function createTag(path: string, name: string, message = ""): Promi
 }
 
 /** Push a single tag to origin. */
-export async function pushTag(path: string, name: string, token?: string): Promise<void> {
-  await invoke("git_push_tag", { path, name, token: token ?? null });
+export async function pushTag(path: string, name: string, ghAccount?: GhAccount): Promise<void> {
+  await invoke("git_push_tag", { path, name, ghAccount: ghAccount ?? null });
 }
 
 /** Test a self-hosted GitLab connection; resolves to "name (@login)" or throws. */

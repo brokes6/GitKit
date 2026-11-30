@@ -16,7 +16,7 @@
   <a href="RELEASE.md">Release guide</a>
 </p>
 
-GitKit is built with **Tauri v2, Rust, React, and TypeScript**. It uses the system `git`, so existing SSH keys and Git credential helpers can work with it. GitHub and GitLab platform actions require a configured account or token. The interface supports English and Simplified Chinese.
+GitKit is built with **Tauri v2, Rust, React, and TypeScript**. It uses the system `git`, so existing SSH keys and Git credential helpers can work with it. GitHub and GitLab platform actions require linking a signed-in CLI account in Settings. The interface supports English and Simplified Chinese.
 
 ![GitKit workspace with repositories, branches, history, and status](docs/screenshots/main-history-graph.jpg)
 
@@ -52,20 +52,17 @@ GitKit is built with **Tauri v2, Rust, React, and TypeScript**. It uses the syst
 
 ### Accounts and desktop preferences
 
-- Configure multiple GitHub accounts, including GitHub Enterprise, and a GitLab integration for self-hosted instances. Review token expiry and permissions when the provider supplies them.
-- Use **Manage tokens** to open the provider's token settings in your browser. GitHub opens the matching page for the token type and selected GitHub.com or Enterprise account; GitLab uses your configured instance.
-- Reopening account settings reuses successful token details for five minutes within the app session. Older details stay visible during a background refresh. Refresh manually to request current information; saving a new instance address or token reads its own details.
+- Link GitHub or GitHub Enterprise accounts through the GitHub CLI (`gh`). In Settings → GitHub integration, confirm the instance, sign in through your browser if prompted, then select an account. Each project can remember its own account.
+- Connect a GitLab instance through the GitLab CLI (`glab`) in Settings → GitLab integration.
 - Preview merge conflicts before creating a GitHub pull request or GitLab merge request. When a local repository has no remote, create a GitHub or GitLab repository and connect it. If there are no commits yet, commit files locally before pushing.
 - Choose English or Simplified Chinese, six color palettes, and light, dark, or system appearance.
 - Save multiple commit identities and per-project choices without changing global Git identity settings. GitKit also remembers window geometry, respects reduced-motion preferences, checks Git / Git LFS dependencies, and supports signed in-app updates.
 
 ## Screenshots
 
-These screenshots were captured from a Tauri development window running the current source, showing GitKit and a local demo repository. The interface uses Simplified Chinese, and the Token form contains no real credentials. Change the app language under **Settings → Language**.
+These screenshots were captured from a Tauri development window running the current source, showing GitKit and a local demo repository. The interface uses Simplified Chinese. Change the app language under **Settings → Language**.
 
-| Workbench activity | GitHub token settings |
-| --- | --- |
-| ![Workbench with compact project status and local commit activity](docs/screenshots/workbench-activity.jpg) | ![GitHub Token form with the token management page shortcut and no real credentials](docs/screenshots/settings-github-token.jpg) |
+![Workbench with compact project status and local commit activity](docs/screenshots/workbench-activity.jpg)
 
 | Undo a commit | Merge preview |
 | --- | --- |
@@ -127,7 +124,7 @@ The release workflow builds macOS universal and Windows x64 packages for `v*` ta
 - Blame previews the first 2,000 lines of supported text files.
 - Commit search covers the history currently loaded for the repository (up to 400 commits) and displays up to 80 matches. The activity calendar reads its own 12-month range and is independent of this limit.
 - Activity counts locally reachable history, excluding stashes and commits kept only in the reflog. Known remote history reflects your last fetch; this calendar is not a GitHub account contribution graph.
-- Provider tokens are currently stored in the local WebView's `localStorage`, rather than the system keychain. Grant only the permissions you need.
+- GitHub and GitLab credentials are managed by their CLIs. Reconnect accounts from older token-based GitHub settings once to keep their project associations.
 - Background checks run while the app is running. Sleep suspends an active check; the app retries eligible checks after waking or on a later launch.
 
 ## License

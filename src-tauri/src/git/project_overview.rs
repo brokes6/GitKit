@@ -27,7 +27,7 @@ pub struct ProjectOverviewSummary {
     pub checked_at: u64,
 }
 
-fn read_overview_refs(path: &str, format: &str, patterns: &[&str]) -> Result<String, String> {
+pub(super) fn read_overview_refs(path: &str, format: &str, patterns: &[&str]) -> Result<String, String> {
     let mut args = vec!["--no-optional-locks", "for-each-ref", format];
     args.extend_from_slice(patterns);
     let output = git_auth_command(path, &args, None)
@@ -43,7 +43,7 @@ fn read_overview_refs(path: &str, format: &str, patterns: &[&str]) -> Result<Str
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn parse_tracking_counts(track: &str) -> Result<Option<(u32, u32)>, String> {
+pub(super) fn parse_tracking_counts(track: &str) -> Result<Option<(u32, u32)>, String> {
     if track == "gone" { return Ok(None); }
     if track.is_empty() { return Ok(Some((0, 0))); }
     let (mut ahead, mut behind) = (None, None);

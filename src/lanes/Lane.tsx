@@ -1,6 +1,7 @@
+import { ActionIcon } from "./ActionIcon";
 import { memo, useCallback } from "react";
 import type { CSSProperties } from "react";
-import { Check, ChevronRight, CornerDownRight, GitMerge, FilePenLine, GitBranchPlus, GitPullRequest, GitPullRequestArrow, Undo2 } from "lucide-react";
+import { Check, ChevronRight, CornerDownRight, GitMerge, FilePenLine, GitBranchPlus, GitPullRequest } from "lucide-react";
 import { branchColor } from "../git";
 import { getLanguage, tf, tx } from "../i18n";
 import { parseMerge, shortDate } from "./commitLabel";
@@ -78,7 +79,7 @@ const CardHeader = memo(function CardHeader({ view, slotKey, current, request, c
     : role === "named" && !isTrunk ? tx("默认展示") : null;
   const lastCommit = rows[0];
   const mergedAt = view.merged ? view.flow.find((s) => s.merge && view.fork && s.into === view.fork.base)?.merge : undefined;
-  const checkoutLabel = tx("切换到此分支");
+  const checkoutLabel = tf("切换到 {0}", id);
   const createLabel = tf("基于 {0} 新建分支", id);
 
   return <header className="lk-card-head" onClick={() => handlers.onFocus(slotKey, id)}
@@ -92,17 +93,17 @@ const CardHeader = memo(function CardHeader({ view, slotKey, current, request, c
         <span className="lk-card-name">{id}</span>
       </button>
       <div className="lk-card-actions">
-        {!isCurrent && <button type="button" className="lk-icon-button" title={checkoutLabel} aria-label={checkoutLabel}
-          onClick={(e) => { e.stopPropagation(); handlers.onCheckout(id); }}><Undo2 size={14} aria-hidden="true" /></button>}
-        <button type="button" className="lk-chip-button" title={createLabel} aria-label={createLabel}
+        {!isCurrent && <button type="button" className="lk-icon-button" data-action="switch" data-hint={checkoutLabel} aria-label={checkoutLabel}
+          onClick={(e) => { e.stopPropagation(); handlers.onCheckout(id); }}><ActionIcon action="switch" /></button>}
+        <button type="button" className="lk-icon-button" data-action="branch" data-hint={createLabel} aria-label={createLabel}
           onClick={(e) => { e.stopPropagation(); handlers.onCreateFrom(slotKey, id); }}>
-          <GitBranchPlus size={13} aria-hidden="true" />{tx("新建分支")}
+          <ActionIcon action="branch" />
         </button>
         {!request && createRequestLabel &&
           <button type="button" className="lk-icon-button lk-request-create"
-            title={createRequestLabel} aria-label={createRequestLabel}
+            data-action="request" data-hint={createRequestLabel} aria-label={createRequestLabel}
             onClick={(e) => { e.stopPropagation(); handlers.onCreateRequest(id); }}>
-            <GitPullRequestArrow size={14} aria-hidden="true" />
+            <ActionIcon action="request" />
           </button>}
       </div>
     </div>
@@ -205,7 +206,19 @@ function RequestChip({ request, branch, onOpen }: {
   </button>;
 }
 
-const WORKING_LIMIT = 8;
+const WORKING_LIMIT = 3;
+
+function directoryLabel(path: string, paths: string[]): string {
+  const segments = path.split("/");
+  const name = segments.pop();
+  if (!segments.length) return "";
+  const peers = paths.filter(other => other !== path && other.split("/").pop() === name);
+  for (let depth = 1; depth < segments.length; depth++) {
+    const tail = segments.slice(-depth).join("/");
+    if (!peers.some(other => other.endsWith(`/${tail}/${name}`) || other === `${tail}/${name}`)) return `…/${tail}`;
+  }
+  return segments.join("/");
+}
 const STATUS_LETTER: Record<LaneWorkingFile["status"], string> = {
   modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "?", conflicted: "!",
 };
@@ -214,6 +227,8 @@ const WorkingArea = memo(function WorkingArea({ working, changes, onOpen }: {
   working: LaneWorkingFile[]; changes: number; onOpen: LaneHandlers["onOpenChanges"];
 }) {
   const more = working.length - WORKING_LIMIT;
+  const visible = working.slice(0, WORKING_LIMIT);
+  const paths = working.map(file => file.path);
 
   return <section className="lk-working">
     <div className="lk-working-head">
@@ -222,15 +237,15 @@ const WorkingArea = memo(function WorkingArea({ working, changes, onOpen }: {
       <button type="button" className="lk-chip-button" onClick={() => onOpen()}>{tx("查看并提交")}</button>
     </div>
     <ul className="lk-working-files">
-      {working.slice(0, WORKING_LIMIT).map((file) => {
+      {visible.map((file) => {
         const slash = file.path.lastIndexOf("/");
         const name = file.path.slice(slash + 1);
-        const directory = file.path.slice(0, slash);
+        const directory = directoryLabel(file.path, paths);
         return <li key={file.path}>
           <button type="button" className="lk-working-file" title={file.path} onClick={() => onOpen(file.path)}>
             <span className="lk-working-status" data-status={file.status}>{STATUS_LETTER[file.status]}</span>
             <span className="lk-working-name">{name}</span>
-            {slash >= 0 && <span className="lk-working-directory">{directory}</span>}
+            {slash >= 0 && <span className="lk-working-directory"><bdi>{directory}</bdi></span>}
             {file.staged && <span className="lk-working-staged" title={tx("已暂存")}>
               <Check size={12} aria-hidden="true" /><span>{tx("已暂存")}</span>
             </span>}
@@ -252,9 +267,10 @@ const CommitList = memo(function CommitList({ commits, hidden, slot, previewHash
   const now = new Date();
   const clickHint = tx("单击查看分支信息，双击打开提交详情");
   return <ol className="lk-commits">
-    {commits.map((c) => {
+    {commits.map((c, index) => {
+      const showAuthor = index === 0 || commits[index - 1].author !== c.author || commits[index - 1].authorEmail !== c.authorEmail;
       const merge = c.parents.length > 1 ? parseMerge(c.message) : null;
-      return <li key={c.hash} data-commit-hash={c.hash} className="lk-commit" title={`${c.short} · ${c.message}\n${clickHint}`}
+      return <li key={c.hash} data-commit-hash={c.hash} className="lk-commit" title={`${c.short} · ${c.author} · ${c.message}\n${clickHint}`}
         data-merge={merge ? true : undefined}
         role="button" tabIndex={0} aria-haspopup="dialog" aria-expanded={previewHash === c.hash}
         aria-controls={previewHash === c.hash ? "lk-commit-preview" : undefined}
@@ -270,7 +286,7 @@ const CommitList = memo(function CommitList({ commits, hidden, slot, previewHash
         {merge ? <MergeLine source={merge.source} target={merge.target ?? branch} />
           : <span className="lk-commit-msg">{c.message}</span>}
         <time className="lk-commit-date" dateTime={c.date}>{shortDate(c.date, now, locale)}</time>
-        <span className="lk-avatar" style={{ background: c.color }} title={c.author}>{c.initials}</span>
+        {showAuthor && <span className="lk-avatar" style={{ background: c.color }} title={c.author}>{c.initials}</span>}
       </li>;
     })}
     {hidden > 0 && <li className="lk-commit-more">{tf("还有 {0} 个提交", hidden)}</li>}

@@ -14,6 +14,7 @@ export interface LaneCommit {
   short: string;
   message: string;
   author: string;
+  authorEmail?: string;
   initials: string;
   color: string;
   date: string;

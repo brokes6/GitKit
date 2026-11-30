@@ -27,7 +27,7 @@ function harness(state, project = "team/repo") {
     mr:{merge:async () => ({state, summary})}, glabInstance:"https://gitlab.test",
     useCallback:fn => fn, path:"/repo", remotes:[remote], prUrl:remote.url, requestRepository,
     refreshedMerges:new Set(), currentRequest:{refresh() {}},
-    invoke:async (command, args) => fetched.push([command, args.path, args.remote, args.token]),
+    invoke:async (command, args) => fetched.push([command, args.path, args.remote, args.ghAccount]),
     refreshLaneRequest:(...args) => cleared.push(args),
     realCache:{current:{delete:p => invalidated.push(p)}}, activePathRef:{current:"/repo"}, setReloadTick:() => reloads++,
   };

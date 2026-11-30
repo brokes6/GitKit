@@ -1,5 +1,7 @@
 mod git;
 mod glab;
+mod gh;
+mod github_reviews;
 mod daily_check;
 mod github_token;
 mod merge_requests;
@@ -8,6 +10,7 @@ mod network;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(github_reviews::ReviewPollers::default())
         .manage(git::WatchState::default())
         .manage(git::CancelState::default())
         .plugin(tauri_plugin_dialog::init())
@@ -66,6 +69,9 @@ pub fn run() {
             merge_requests::mr_participant_candidates,
             merge_requests::mr_update_participants,
             merge_requests::mr_open,
+            gh::gh_accounts,
+            github_reviews::github_review_configure,
+            github_reviews::github_review_inbox,
             glab::glab_account,
             glab::glab_account_identity,
             glab::glab_set_git_instance,
@@ -86,6 +92,7 @@ pub fn run() {
             git::git_branches,
             git::git_remotes,
             git::git_log,
+            git::commit_coverage::git_commit_coverage,
             git::git_status,
             git::git_status_paths,
             git::git_staging_status,
@@ -142,6 +149,7 @@ pub fn run() {
             daily_check::daily_check_reconcile,
             git::git_pull,
             git::git_push,
+            git::push_info::git_push_info,
             git::git_force_push_target,
             git::git_force_push_preview,
             git::git_force_push,
