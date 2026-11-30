@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { GitBranch } from "lucide-react";
+import { ChevronRight, Folder, FolderOpen, GitBranch } from "lucide-react";
 import { branchColor } from "../git";
 import { treeRows } from "./stackModel";
 import type { StackModel } from "./stackModel";
@@ -10,17 +10,68 @@ import { tf, tx } from "../i18n";
 
 const BRANCH_PAGE_SIZE = 80;
 
+type BranchRow = { name: string; depth: number };
+type FolderRow = { prefix: string; branches: BranchRow[] };
+type VisibleRow = (BranchRow & { folderPrefix?: string }) | (FolderRow & { open: boolean });
+
+function groupBranches(rows: BranchRow[], model: StackModel) {
+  const grouped: (BranchRow | FolderRow)[] = [];
+  const folders = new Map<string, FolderRow>();
+  const placement = new Map<string, { prefix: string; depth: number }>();
+  for (const { name } of rows) {
+    const slash = name.indexOf("/");
+    const prefix = slash < 0 ? "" : name.slice(0, slash);
+    const parent = placement.get(model.nodes.get(name)!.parent);
+    const depth = parent?.prefix === prefix ? parent.depth + 1 : prefix ? 2 : 1;
+    placement.set(name, { prefix, depth });
+    const branch = { name, depth };
+    if (!prefix) {
+      grouped.push(branch);
+      continue;
+    }
+    let folder = folders.get(prefix);
+    if (!folder) {
+      folder = { prefix, branches: [] };
+      folders.set(prefix, folder);
+      grouped.push(folder);
+    }
+    folder.branches.push(branch);
+  }
+  return grouped;
+}
+
 export function BranchTree({ model, laneIndex, highlight = [], current, onPick, title, trunkInfo }: {
   model: StackModel; laneIndex: (branch: string) => number; highlight?: string[]; current?: string;
   onPick: (b: string) => void; title: string; trunkInfo?: ReactNode;
 }) {
   const rows = useMemo(() => treeRows(model), [model]);
+  const grouped = useMemo(() => groupBranches(rows, model), [rows, model]);
   const [limit, setLimit] = useState(BRANCH_PAGE_SIZE);
   const [query, setQuery] = useState("");
-  const visible = useMemo(() => {
-    const filter = query.trim().toLowerCase();
-    return filter ? rows.filter(row => row.name.toLowerCase().includes(filter)) : rows;
-  }, [query, rows]);
+  const [expanded, setExpanded] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const filter = query.trim().toLowerCase();
+  const visible: VisibleRow[] = filter
+    ? rows.filter(row => row.name.toLowerCase().includes(filter))
+    : grouped.flatMap<VisibleRow>(row => {
+      if (!("prefix" in row)) return [row];
+      const { prefix, branches } = row;
+      const open = expanded.get(prefix) ?? branches.some(({ name }) => name === current || highlight.includes(name));
+      return [{ ...row, open }, ...(open ? branches.map(branch => ({ ...branch, folderPrefix: prefix })) : [])];
+    });
+  const renderBranch = ({ name, depth }: BranchRow, prefix = "") => {
+    const node = model.nodes.get(name)!;
+    const at = laneIndex(name);
+    return <button key={name} type="button" className="lk-tree-row" title={name}
+      data-active={highlight.includes(name) || undefined} data-empty={node.empty || undefined}
+      style={{ "--lk-depth": depth, "--lk-branch": branchColor(name) } as CSSProperties} onClick={() => onPick(name)}>
+      <span className="lk-tree-indent" aria-hidden="true" />
+      <span className="lk-dot" aria-hidden="true" />
+      <span className="lk-tree-name">{prefix && <span className="sr-only">{prefix}/</span>}{prefix ? name.slice(prefix.length + 1) : name}</span>
+      {current === name && <span className="lk-tag lk-tag-current">{tx("当前")}</span>}
+      <span className="lk-tree-count">{node.commits.length}</span>
+      {at >= 0 && <span className="lk-tree-slot" title={tf("显示在第 {0} 个区域", at + 1)}>{at + 1}</span>}
+    </button>;
+  };
   return <div className="lk-tree" role="group" aria-label={title}>
     <div className="lk-tree-title">{title}</div>
     <div className="lk-tree-row lk-tree-trunk" aria-disabled="true">
@@ -31,18 +82,16 @@ export function BranchTree({ model, laneIndex, highlight = [], current, onPick, 
       aria-label={tx("搜索分支")} placeholder={tf("搜索 {0} 条分支", rows.length)}
       onChange={e => { setQuery(e.target.value); setLimit(BRANCH_PAGE_SIZE); }} />}
     <div className="lk-tree-scroll">
-      {visible.slice(0, limit).map(({ name, depth }) => {
-        const node = model.nodes.get(name)!;
-        const at = laneIndex(name);
-        return <button key={name} type="button" className="lk-tree-row"
-          data-active={highlight.includes(name) || undefined} data-empty={node.empty || undefined}
-          style={{ "--lk-depth": depth, "--lk-branch": branchColor(name) } as CSSProperties} onClick={() => onPick(name)}>
-          <span className="lk-tree-indent" aria-hidden="true" />
-          <span className="lk-dot" aria-hidden="true" />
-          <span className="lk-tree-name">{name}</span>
-          {current === name && <span className="lk-tag lk-tag-current">{tx("当前")}</span>}
-          <span className="lk-tree-count">{node.commits.length}</span>
-          {at >= 0 && <span className="lk-tree-slot" title={tf("显示在第 {0} 个区域", at + 1)}>{at + 1}</span>}
+      {visible.slice(0, limit).map(row => {
+        if (!("prefix" in row)) return renderBranch(row, row.folderPrefix);
+        const { prefix, branches, open } = row;
+        const Icon = open ? FolderOpen : Folder;
+        return <button key={`folder:${prefix}`} type="button" className="lk-tree-row lk-tree-folder" aria-expanded={open}
+            onClick={() => setExpanded(previous => new Map(previous).set(prefix, !open))}>
+            <ChevronRight size={12} className="lk-tree-folder-chevron" aria-hidden="true" />
+            <Icon size={14} aria-hidden="true" />
+            <span className="lk-tree-name">{prefix}/</span>
+            <span className="lk-tree-count">{branches.length}</span>
         </button>;
       })}
       {visible.length > limit && <button type="button" className="lk-menu-row"

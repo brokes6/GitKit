@@ -29,7 +29,7 @@ export function EmptyLane({ first, trunk, onCreate }: { first: boolean; trunk: s
   </div>;
 }
 
-export const Lane = memo(function Lane({ model, view, slot, index, focused, current, working, changes, request, createRequestLabel, requestDrag, handlers }: LaneProps) {
+export const Lane = memo(function Lane({ model, view, slot, index, focused, current, previewHash, working, changes, request, createRequestLabel, requestDrag, handlers }: LaneProps) {
   const key = slot.key;
   const pick = useCallback((branch: string) => handlers.onPick(key, branch), [handlers, key]);
   const style = { "--lk-branch": branchColor(view.id) } as CSSProperties;
@@ -52,8 +52,8 @@ export const Lane = memo(function Lane({ model, view, slot, index, focused, curr
           {working.length > 0 &&
             <WorkingArea working={working} changes={changes} onOpen={handlers.onOpenChanges} />}
           {view.rows.length > 0
-            ? <CommitList commits={view.rows} hidden={view.hidden} branch={view.id} onOpen={handlers.onOpenCommit}
-              onMenu={handlers.onContextMenu} />
+            ? <CommitList commits={view.rows} hidden={view.hidden} slot={slot} previewHash={previewHash}
+              onPreview={handlers.onPreviewCommit} onOpen={handlers.onOpenCommit} onMenu={handlers.onContextMenu} />
             : <div className="lk-card-empty">{view.merged
               ? tf("内容和 {0} 一致，没有未合并的提交", model.trunk)
               : view.empty
@@ -243,20 +243,29 @@ const WorkingArea = memo(function WorkingArea({ working, changes, onOpen }: {
   </section>;
 });
 
-const CommitList = memo(function CommitList({ commits, hidden, branch, onOpen, onMenu }: {
-  commits: LaneCommit[]; hidden: number; branch: string; onOpen: LaneHandlers["onOpenCommit"];
-  onMenu: LaneHandlers["onContextMenu"];
+const CommitList = memo(function CommitList({ commits, hidden, slot, previewHash, onPreview, onOpen, onMenu }: {
+  commits: LaneCommit[]; hidden: number; slot: Slot; previewHash?: string;
+  onPreview: LaneHandlers["onPreviewCommit"]; onOpen: LaneHandlers["onOpenCommit"]; onMenu: LaneHandlers["onContextMenu"];
 }) {
+  const branch = slot.branch;
   const locale = getLanguage() === "en" ? "en-US" : "zh-CN";
   const now = new Date();
+  const clickHint = tx("单击查看分支信息，双击打开提交详情");
   return <ol className="lk-commits">
     {commits.map((c) => {
       const merge = c.parents.length > 1 ? parseMerge(c.message) : null;
-      return <li key={c.hash} data-commit-hash={c.hash} className="lk-commit" title={`${c.short} · ${c.message}`}
+      return <li key={c.hash} data-commit-hash={c.hash} className="lk-commit" title={`${c.short} · ${c.message}\n${clickHint}`}
         data-merge={merge ? true : undefined}
-        role="button" tabIndex={0} onClick={() => onOpen(c.hash)}
+        role="button" tabIndex={0} aria-haspopup="dialog" aria-expanded={previewHash === c.hash}
+        aria-controls={previewHash === c.hash ? "lk-commit-preview" : undefined}
+        onClick={(e) => { if (e.detail <= 1) onPreview(slot, c.hash, e.currentTarget, e.detail === 0); }}
+        onDoubleClick={() => onOpen(c.hash)}
         onContextMenu={(e) => onMenu(e, { kind: "commit", hash: c.hash, lane: branch })}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(c.hash); } }}>
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          if (!e.repeat) onPreview(slot, c.hash, e.currentTarget, true);
+        }}>
         <span className="lk-rail" aria-hidden="true"><i /></span>
         {merge ? <MergeLine source={merge.source} target={merge.target ?? branch} />
           : <span className="lk-commit-msg">{c.message}</span>}

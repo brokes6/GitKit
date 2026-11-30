@@ -4,6 +4,7 @@ export interface ProjectStatusSummary {
   initialized: boolean;
   currentBranch: string;
   changedFiles: number;
+  ahead: number | null;
   checkedAt: number;
 }
 
@@ -15,7 +16,6 @@ export interface ProjectOverviewSummary extends ProjectStatusSummary {
   upstream: string | null;
   upstreamRemote: boolean;
   upstreamMissing: boolean;
-  ahead: number | null;
   behind: number | null;
   stagedFiles: number;
   unstagedFiles: number;

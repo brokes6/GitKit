@@ -1,6 +1,7 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { LaneBranch, LaneCommit, StackModel } from "./stackModel";
 import type { LaneView } from "./laneLayout";
+import type { ProjectStatusSummary } from "../projectOverview";
 
 export interface LaneProjectRef { id: string; name: string; path: string }
 export type LaneMenuItem = "sep" | {
@@ -61,7 +62,7 @@ export interface LanesWorkspaceProps {
   demo?: boolean;
   project: LaneProjectRef | null;
   projects: LaneProjectRef[];
-  readProjectChanges?: (path: string) => Promise<number | null>;
+  readProjectStatus?: (path: string) => Promise<ProjectStatusSummary>;
   status: "none" | "loading" | "error" | "ready";
   error?: string;
   branches: LaneBranch[];
@@ -134,6 +135,7 @@ export interface LaneHandlers {
   onCheckout: (branch: string) => void;
   onOpenChanges: (path?: string) => void;
   onOpenCommit: (hash: string) => void;
+  onPreviewCommit: (slot: Slot, hash: string, anchor: HTMLElement, keyboard: boolean) => void;
   onHover: (branch: string | null) => void;
   /** Pointer-down on the lane's top bar starts a reorder drag. */
   onDragStart: (event: ReactPointerEvent, slotKey: number) => void;
@@ -168,6 +170,7 @@ export interface LaneProps {
   index: number;
   focused: boolean;
   current?: string;
+  previewHash?: string;
   /** Only lane 1 (the checked-out branch) receives files; others get []. */
   working: LaneWorkingFile[];
   changes: number;

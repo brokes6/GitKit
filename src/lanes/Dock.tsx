@@ -5,6 +5,7 @@ import {
   GitBranch, MoreHorizontal, RefreshCw, Settings, Upload,
 } from "lucide-react";
 import { createProjectReadQueue } from "../projectReadQueue";
+import type { ProjectStatusSummary } from "../projectOverview";
 import { branchColor } from "../git";
 import { BranchPicker } from "./BranchPicker";
 import { BranchTree } from "./BranchTree";
@@ -29,7 +30,7 @@ function measureDockSegments(buttons: HTMLButtonElement[]) {
 }
 
 export function Dock({ project, projects, model, demo, status, changes, current, laneIndex, onPick, onSelectProject, onOpenProject, onCloneProject,
-  readProjectChanges, onOpenChanges, changesOpen, onFetch, onPull, onPush, busy, moreActions, onOpenSettings, inbox,
+  readProjectStatus, onOpenChanges, changesOpen, onFetch, onPull, onPush, busy, moreActions, onOpenSettings, inbox,
   create, defaultBase, busyCreate, onOpenCreate, onCloseCreate, onSubmitCreate, existing }: LanesWorkspaceProps & {
   model: StackModel | null; current?: LaneBranch; laneIndex: (branch: string) => number; onPick: (b: string) => void;
   create: CreateRequest | null; defaultBase: string; busyCreate: boolean;
@@ -101,7 +102,7 @@ export function Dock({ project, projects, model, demo, status, changes, current,
         <div className="lk-menu">
           <div className="lk-tree-title">{tx("切换仓库")}</div>
           <ProjectRows projects={projects} activePath={project?.path} activeCount={status === "ready" ? changes : null}
-            open={menu === "project"} read={readProjectChanges} select={p => { close(); onSelectProject(p); }} />
+            open={menu === "project"} read={readProjectStatus} select={p => { close(); onSelectProject(p); }} />
           {!projects.length && <div className="lk-tree-none">{demo ? tx("浏览器中只能查看演示数据") : tx("还没有添加项目")}</div>}
           {!demo && <>
             <div className="lk-menu-sep" />
@@ -183,38 +184,44 @@ export function Dock({ project, projects, model, demo, status, changes, current,
 
 function ProjectRows({ projects, activePath, activeCount, open, read, select }: {
   projects: LanesWorkspaceProps["projects"]; activePath?: string; activeCount: number | null;
-  open: boolean; read: LanesWorkspaceProps["readProjectChanges"]; select: LanesWorkspaceProps["onSelectProject"];
+  open: boolean; read: LanesWorkspaceProps["readProjectStatus"]; select: LanesWorkspaceProps["onSelectProject"];
 }) {
-  const [counts, setCounts] = useState(new Map<string, number | null>());
-  const otherPaths = JSON.stringify(projects.filter(p => p.path !== activePath).map(p => p.path));
+  const [summaries, setSummaries] = useState(new Map<string, ProjectStatusSummary | null>());
+  const paths = JSON.stringify(projects.map(p => p.path));
   useEffect(() => {
     if (!open || !read) return;
     const queue = createProjectReadQueue(read, {
       onBatch(results) {
-        setCounts(previous => {
+        setSummaries(previous => {
           const next = new Map(previous);
           for (const { path, value } of results) next.set(path, value);
           return next;
         });
       },
     });
-    queue.setPaths(JSON.parse(otherPaths));
+    queue.setPaths(JSON.parse(paths));
     queue.setActive(true);
     return () => queue.dispose();
-  }, [open, read, otherPaths]);
+  }, [open, read, paths]);
 
   return <div className="lk-tree-scroll">
     {projects.map(p => {
       const active = p.path === activePath;
-      const count = active ? activeCount : counts.get(p.path);
+      const summary = summaries.get(p.path);
+      const count = active ? activeCount : summary && (summary.initialized ? summary.changedFiles : null);
+      const ahead = summary?.ahead ?? 0;
       const label = count == null ? tx("未取得文件数") : tf("{0} 个未提交文件", count);
+      const pushLabel = ahead > 0 ? tf("{0} 个提交待推送", ahead) : null;
       return <button key={p.id} type="button" className="lk-menu-row"
-        data-active={active || undefined} onClick={() => select(p)} aria-label={p.name + " · " + label}>
-        <FolderGit2 size={14} aria-hidden="true" /><span>{p.name}</span>
+        data-active={active || undefined} onClick={() => select(p)} aria-label={[p.name, label, pushLabel].filter(Boolean).join(" · ")}>
+        <FolderGit2 size={14} className="shrink-0" aria-hidden="true" /><span>{p.name}</span>
         {active && <Check size={13} className="shrink-0" aria-hidden="true" />}
         {count !== 0 && <small className="lk-project-count" data-dirty={!!count || undefined} title={label}>
           {count != null && <Files size={11} aria-hidden="true" />}
           {count ?? (count === undefined ? "…" : "—")}
+        </small>}
+        {pushLabel && <small className="lk-project-count" data-ahead title={pushLabel}>
+          <Upload size={11} aria-hidden="true" />{ahead}
         </small>}
       </button>;
     })}

@@ -2108,11 +2108,6 @@ function cacheRealData(cache: Map<string, RealData>, path: string, data: RealDat
 
 // Per-repo UI state (hidden/pinned branches, collapsed folders) persisted in
 // localStorage so it survives restarts and is remembered per project.
-async function readProjectChanges(path: string): Promise<number | null> {
-  const summary = await loadProjectStatusSummary(path);
-  return summary.initialized ? summary.changedFiles : null;
-}
-
 function loadProjects(): Project[] {
   try {
     const raw = localStorage.getItem("gitkit.projects");
@@ -7889,7 +7884,7 @@ export default function App() {
             )}
           <LanesWorkspace refreshing={historyRefreshing} theme={effectiveDark ? "dark" : "light"} tokens={lanesTokens(theme)}
             project={activeProject ? { id: activeProject.id, name: activeProject.name, path: activeProject.path } : null}
-            readProjectChanges={readProjectChanges}
+            readProjectStatus={loadProjectStatusSummary}
             projects={projects.map((p) => ({ id: p.id, name: p.name, path: p.path }))}
             status={!activeProject ? "none" : errored || (dataReady && !gitAvailable) ? "error" : !dataReady ? "loading" : "ready"}
             error={errored ? loadError?.msg : tx("此项目尚未初始化 Git")}

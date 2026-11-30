@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, u
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { ArrowRight, FileText, GitBranchPlus, GitPullRequestArrow, Undo2 } from "lucide-react";
 import { LaneContextMenu } from "./LaneContextMenu";
+import { CommitPreview } from "./CommitPreview";
 import { branchColor } from "../git";
 import { toast } from "sonner";
 import { buildStackModel } from "./stackModel";
@@ -46,6 +47,12 @@ function useEvent<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) =
 }
 
 interface DragState { key: number; from: number; over: number; pitch: number }
+interface CommitPreviewTarget {
+  slot: Slot;
+  hash: string;
+  anchor: HTMLElement;
+  keyboard: boolean;
+}
 
 export function LanesWorkspace(props: LanesWorkspaceProps) {
   const { theme, tokens, demo, project, status, branches, commits, changes, working } = props;
@@ -156,12 +163,21 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
   }, [slots, count]);
 
   const [focus, setFocus] = useState<{ slotKey: number; branch: string } | null>(null);
+  const [preview, setPreview] = useState<CommitPreviewTarget | null>(null);
+  const closePreview = useCallback(() => setPreview(null), []);
+  const previewView = preview && shown.some((s) => s.key === preview.slot.key)
+    ? views.find((view) => view.id === preview.slot.branch) : undefined;
+  const previewCommit = previewView?.rows.find((commit) => commit.hash === preview?.hash);
+  useLayoutEffect(() => {
+    if (preview && !previewCommit) closePreview();
+  }, [preview, previewCommit, closePreview]);
   const [create, setCreate] = useState<CreateRequest | null>(null);
   const [busy, setBusy] = useState(false);
   const createRequest = useRef<symbol | null>(null);
   useLayoutEffect(() => {
     setCreate(null);
     setFocus(null);
+    setPreview(null);
     setBusy(false);
     return () => { createRequest.current = null; };
   }, [path]);
@@ -415,6 +431,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
   const onContextMenu = useEvent((event: ReactMouseEvent, target: LaneMenuTarget) => {
     event.preventDefault();
     event.stopPropagation();
+    closePreview();
     if (!model) return;
     const items: LaneMenuItem[] = [];
     if (target.kind === "commit") {
@@ -449,13 +466,20 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
   const onCreateFrom = useEvent((slotKey: number, branch: string) => setCreate({ base: branch, slotKey }));
   const onCheckout = useEvent((branch: string) => props.onCheckout(branch));
   const onOpenChanges = useEvent((file?: string) => props.onOpenChanges(file));
-  const onOpenCommit = useEvent((hash: string) => props.onOpenCommit(hash));
+  const onOpenCommit = useEvent((hash: string) => {
+    closePreview();
+    props.onOpenCommit(hash);
+  });
+  const onPreviewCommit = useEvent((slot: Slot, hash: string, anchor: HTMLElement, keyboard: boolean) => {
+    setMenu(null);
+    setPreview((previous) => previous?.anchor === anchor ? null : { slot, hash, anchor, keyboard });
+  });
   const onOpenRequest = useEvent((branch: string) => props.onOpenRequest?.(branch));
   const onCreateRequest = useEvent((branch: string) => props.onCreateRequest?.(branch));
   const handlers = useMemo<LaneHandlers>(() => ({
-    onPick, onCreateFrom, onCheckout, onOpenChanges, onOpenCommit, onHover, onDragStart, onFocus, laneIndex,
+    onPick, onCreateFrom, onCheckout, onOpenChanges, onOpenCommit, onPreviewCommit, onHover, onDragStart, onFocus, laneIndex,
     onOpenRequest, onCreateRequest, onRevealMerge, onHoverCommit, onRequestDragStart, onContextMenu,
-  }), [onPick, onCreateFrom, onCheckout, onOpenChanges, onOpenCommit, onHover, onDragStart, onFocus, laneIndex,
+  }), [onPick, onCreateFrom, onCheckout, onOpenChanges, onOpenCommit, onPreviewCommit, onHover, onDragStart, onFocus, laneIndex,
     onOpenRequest, onCreateRequest, onRevealMerge, onHoverCommit, onRequestDragStart, onContextMenu]);
 
 
@@ -521,6 +545,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
                 style={dragged ? undefined : { transform: shift ? `translateX(${shift}px)` : undefined }}>
                 <Lane model={model} view={view} slot={slot} index={index}
                   focused={focus?.slotKey === slot.key && focus.branch === view.id}
+                  previewHash={previewCommit && slot.key === preview?.slot.key ? previewCommit.hash : undefined}
                   current={current} working={isCurrent ? working : EMPTY_WORKING} changes={isCurrent ? changes : 0}
                   request={props.requests?.[view.id]}
                   createRequestLabel={props.onCreateRequest && !view.isTrunk ? props.createRequestLabel : undefined}
@@ -541,6 +566,10 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
         existing={requestDrag.target !== null && props.requests?.[requestDrag.source]?.target === requestDrag.target} />}
 
       <LaneContextMenu menu={menu} onClose={closeMenu} />
+      {preview && previewView && previewCommit &&
+        <CommitPreview key={`${preview.slot.key}:${preview.hash}`} anchor={preview.anchor} keyboard={preview.keyboard}
+          view={previewView} commit={previewCommit} request={props.requests?.[previewView.id]}
+          onClose={closePreview} onOpenCommit={onOpenCommit} />}
 
       {/* The host's detail panel slides over the lanes, above the dock. */}
       <div className="lk-drawer-host">{props.drawer}</div>

@@ -1,0 +1,87 @@
+.lk-popover.lk-commit-preview {
+  position: fixed;
+  z-index: 70;
+  box-sizing: border-box;
+  width: min(296px, calc(100vw - 20px));
+  min-width: 0;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline: none;
+  box-shadow: var(--lk-shadow), 0 8px 28px color-mix(in srgb, #000 12%, transparent);
+  animation: lk-preview-reveal 150ms var(--lk-ease) 140ms both;
+}
+
+.lk-popover.lk-commit-preview[data-keyboard] { animation: none; }
+
+@keyframes lk-preview-reveal {
+  from { visibility: hidden; opacity: 0; translate: 0 var(--lk-preview-offset, -3px); }
+  to { visibility: visible; opacity: 1; translate: 0 0; }
+}
+
+.lk-commit-preview[data-above] { --lk-preview-offset: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .lk-popover.lk-commit-preview { animation: none; }
+}
+
+.lk-preview-header { display: flex; align-items: flex-start; gap: 9px; }
+.lk-preview-branch-icon {
+  flex: 0 0 34px; height: 34px; display: grid; place-items: center;
+  border-radius: 10px; color: var(--lk-branch);
+  background: color-mix(in srgb, var(--lk-branch) 15%, var(--lk-pop));
+}
+.lk-preview-branch { flex: 1; min-width: 0; }
+.lk-preview-branch strong {
+  display: block; font-size: 14px; line-height: 19px; font-weight: 680;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lk-preview-tags {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
+  margin-top: 3px; color: var(--lk-sec); font-size: 10.5px;
+}
+.lk-preview-close {
+  flex: 0 0 24px; height: 24px; display: grid; place-items: center;
+  padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--lk-sec);
+}
+.lk-preview-close:hover { background: var(--lk-hover); color: var(--lk-text); }
+
+.lk-preview-facts {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline;
+  gap: 5px 10px; margin: 10px 0; padding: 9px 0 0; border-top: 1px solid var(--lk-border);
+  font-size: 11.5px;
+}
+.lk-preview-facts dt, .lk-preview-facts [data-muted] { color: var(--lk-sec); }
+.lk-preview-facts dd { display: flex; align-items: center; gap: 5px; margin: 0; min-width: 0; }
+.lk-preview-facts dd > span:first-child, .lk-preview-author > span:nth-child(2) {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lk-preview-sync {
+  flex: none; display: inline-flex; align-items: center; gap: 1px; padding: 1px 4px;
+  border-radius: 5px; color: var(--lk-accent); font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.lk-preview-sync[data-behind] { color: var(--lk-amber); }
+
+.lk-preview-commit { padding: 8px 9px; background: var(--lk-hover); border-radius: 9px; }
+.lk-preview-commit-label {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
+  color: var(--lk-sec); font-size: 10.5px;
+}
+.lk-commit-preview code { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--lk-sec); }
+.lk-preview-commit p {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  margin: 4px 0 6px; overflow: hidden; overflow-wrap: anywhere; font-size: 12px; font-weight: 600;
+}
+.lk-preview-author { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--lk-sec); font-size: 10.5px; }
+.lk-preview-author .lk-avatar { flex: 0 0 15px; width: 15px; height: 15px; font-size: 8px; }
+.lk-preview-author time { margin-left: auto; flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lk-preview-details {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  margin-top: 7px; padding: 5px 6px 2px; border: 0; border-radius: 7px; background: transparent;
+  color: var(--lk-text); font-size: 11.5px; font-weight: 650; text-align: left;
+}
+.lk-preview-details:hover { background: var(--lk-hover); }
+.lk-commit[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--lk-branch) 13%, var(--lk-lane-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lk-branch) 45%, transparent);
+}

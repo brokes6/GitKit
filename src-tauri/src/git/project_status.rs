@@ -1,5 +1,5 @@
-//! Read-only sidebar counts. This deliberately skips HEAD validation, refs,
-//! upstream comparisons, operations and the staging snapshot cache.
+//! Read-only repository menu counts. Reads the worktree and current branch's
+//! local tracking comparison without loading other branches or history.
 use super::{git_auth_command, read_git_status, run_blocking, run_git};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -12,6 +12,7 @@ pub struct ProjectStatusSummary {
     pub initialized: bool,
     pub current_branch: String,
     pub changed_files: usize,
+    pub ahead: Option<u32>,
     pub checked_at: u64,
 }
 
@@ -62,9 +63,26 @@ pub(super) fn probe_project_directory(path: &str) -> Result<(PathBuf, bool), Str
     Ok((root, true))
 }
 
+fn read_ahead(path: &str) -> Option<u32> {
+    let upstream = run_git(path, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).ok()?;
+    let upstream = upstream.trim();
+    if !upstream.starts_with("refs/remotes/") {
+        return None;
+    }
+    let range = format!("{upstream}..HEAD");
+    let output = git_auth_command(path, &["rev-list", "--count", &range, "--"], None)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    std::str::from_utf8(&output.stdout).ok()?.trim().parse().ok()
+}
+
 pub(super) fn project_status_inner(path: &str) -> Result<ProjectStatusSummary, String> {
     let (directory, initialized) = probe_project_directory(path)?;
-    let (current_branch, changed_files) = if initialized {
+    let (current_branch, changed_files, ahead) = if initialized {
         let path = directory.to_string_lossy();
         let current = run_git(&path, &["--no-optional-locks", "branch", "--show-current"])?;
         let current = current.trim().to_string();
@@ -72,6 +90,7 @@ pub(super) fn project_status_inner(path: &str) -> Result<ProjectStatusSummary, S
             .into_iter()
             .map(|entry| entry.path)
             .collect();
+        let ahead = if current.is_empty() { None } else { read_ahead(&path) };
         (
             if current.is_empty() {
                 "HEAD".into()
@@ -79,14 +98,16 @@ pub(super) fn project_status_inner(path: &str) -> Result<ProjectStatusSummary, S
                 current
             },
             paths.len(),
+            ahead,
         )
     } else {
-        (String::new(), 0)
+        (String::new(), 0, None)
     };
     Ok(ProjectStatusSummary {
         initialized,
         current_branch,
         changed_files,
+        ahead,
         checked_at: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

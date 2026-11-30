@@ -91,6 +91,7 @@ fn lightweight_summary_counts_conflicts_once_and_supports_detached_and_unborn_he
     let unborn = project_status_inner(fixture.path()).unwrap();
     assert_eq!(unborn.current_branch, "main");
     assert_eq!(unborn.changed_files, 0);
+    assert_eq!(unborn.ahead, None);
     fixture.write("conflict.txt", "base\n");
     fixture.commit();
     fixture.git(&["checkout", "-b", "topic"]);
@@ -106,10 +107,38 @@ fn lightweight_summary_counts_conflicts_once_and_supports_detached_and_unborn_he
     );
     fixture.git(&["merge", "--abort"]);
     fixture.git(&["checkout", "--detach"]);
-    assert_eq!(
-        project_status_inner(fixture.path()).unwrap().current_branch,
-        "HEAD"
-    );
+    let detached = project_status_inner(fixture.path()).unwrap();
+    assert_eq!(detached.current_branch, "HEAD");
+    assert_eq!(detached.ahead, None);
+}
+
+#[test]
+fn lightweight_summary_counts_ahead_commits_from_local_tracking_refs() {
+    let fixture = Fixture::repo();
+    fixture.write("tracked.txt", "base\n");
+    fixture.commit();
+    assert_eq!(project_status_inner(fixture.path()).unwrap().ahead, None);
+
+    fixture.git(&["branch", "local-base"]);
+    fixture.git(&["remote", "add", "origin", "/does/not/exist/gitkit-fixture"]);
+    fixture.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fixture.git(&["branch", "--set-upstream-to=origin/main"]);
+    assert_eq!(project_status_inner(fixture.path()).unwrap().ahead, Some(0));
+
+    fixture.write("tracked.txt", "ahead\n");
+    fixture.commit();
+    let summary = project_status_inner(fixture.path()).unwrap();
+    assert_eq!(summary.ahead, Some(1));
+    assert_eq!(summary.changed_files, 0);
+
+    fixture.git(&["branch", "--set-upstream-to=local-base"]);
+    assert_eq!(project_status_inner(fixture.path()).unwrap().ahead, None);
+    fixture.git(&["branch", "--set-upstream-to=origin/main"]);
+    fixture.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    fixture.write("tracked.txt", "uncommitted\n");
+    let summary = project_status_inner(fixture.path()).unwrap();
+    assert_eq!(summary.ahead, None);
+    assert_eq!(summary.changed_files, 1);
 }
 
 #[test]
