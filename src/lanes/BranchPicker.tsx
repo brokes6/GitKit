@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
 import { Check, ChevronDown, GitBranch, Search } from "lucide-react";
-import { branchColor } from "../git";
+import { useBranchColor } from "./laneColors";
 import { tf, tx } from "../i18n";
 import { treeRows } from "./stackModel";
 import type { StackModel } from "./stackModel";
@@ -22,9 +22,14 @@ export function BranchPicker({ model, value, onChange, showValue }: {
   /** Show the selected branch on the trigger (it isn't one of the quick chips). */
   showValue: boolean;
 }) {
+  const branchColor = useBranchColor();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  // Only keyboard moves, opening and searching scroll the highlight into view.
+  // A hovered row is already visible; scrolling it would slide the next row
+  // under the pointer, highlight that one, and keep the list scrolling.
+  const reveal = useRef(true);
   const [upward, setUpward] = useState(false);
   const [alignEnd, setAlignEnd] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -56,6 +61,7 @@ export function BranchPicker({ model, value, onChange, showValue }: {
     setUpward(!!rect && window.innerHeight - rect.bottom < LIST_MAX + 24 && rect.top > window.innerHeight - rect.bottom);
     setAlignEnd(!!rect && rect.left + LIST_WIDTH > window.innerWidth - 12);
     setQuery("");
+    reveal.current = true;
     setActive(Math.max(0, options.findIndex((o) => o.name === value)));
     setOpen(true);
   };
@@ -64,7 +70,7 @@ export function BranchPicker({ model, value, onChange, showValue }: {
     (searchable ? searchRef.current : listRef.current)?.focus({ preventScroll: true });
   }, [open, searchable]);
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || !reveal.current) return;
     listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
   }, [open, active, q]);
 
@@ -74,6 +80,7 @@ export function BranchPicker({ model, value, onChange, showValue }: {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openList(); }
       return;
     }
+    reveal.current = true;
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
     else if (e.key === "ArrowDown") { e.preventDefault(); setActive((i) => Math.min(visible.length - 1, i + 1)); }
     else if (e.key === "ArrowUp") { e.preventDefault(); setActive((i) => Math.max(0, i - 1)); }
@@ -98,7 +105,7 @@ export function BranchPicker({ model, value, onChange, showValue }: {
       data-up={upward || undefined} data-end={alignEnd || undefined}>
       {searchable && <label className="lk-listbox-search">
         <Search size={13} aria-hidden="true" />
-        <input ref={searchRef} value={query} onChange={(e) => { setQuery(e.target.value); setActive(0); }}
+        <input ref={searchRef} value={query} onChange={(e) => { reveal.current = true; setQuery(e.target.value); setActive(0); }}
           placeholder={tf("搜索 {0} 条分支", options.length)} spellCheck={false} autoCapitalize="off" autoCorrect="off"
           role="combobox" aria-expanded="true" aria-controls={listId} aria-activedescendant={activeId} aria-autocomplete="list" />
       </label>}
@@ -109,7 +116,7 @@ export function BranchPicker({ model, value, onChange, showValue }: {
           return <div key={o.name} id={`${listId}-${i}`} data-index={i} role="option" aria-selected={selected}
             className="lk-listbox-row" data-active={i === active || undefined} data-trunk={o.trunk || undefined}
             style={{ "--lk-depth": q ? 0 : o.depth, "--lk-branch": branchColor(o.name) } as CSSProperties}
-            onPointerMove={() => setActive(i)} onPointerDown={(e) => e.preventDefault()} onClick={() => choose(o.name)}>
+            onPointerMove={() => { if (i !== active) { reveal.current = false; setActive(i); } }} onPointerDown={(e) => e.preventDefault()} onClick={() => choose(o.name)}>
             {o.trunk ? <GitBranch size={13} aria-hidden="true" className="lk-listbox-trunk-icon" />
               : <>{!q && <span className="lk-tree-indent" aria-hidden="true" />}<span className="lk-dot" aria-hidden="true" /></>}
             <span className="lk-listbox-name">{highlight(o.name, q)}</span>

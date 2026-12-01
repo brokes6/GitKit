@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { ChevronRight, Folder, FolderOpen, GitBranch } from "lucide-react";
-import { branchColor } from "../git";
+import { useBranchColor } from "./laneColors";
 import { treeRows } from "./stackModel";
 import type { StackModel } from "./stackModel";
 import { tf, tx } from "../i18n";
@@ -64,6 +64,7 @@ export function BranchTree({ model, laneIndex, highlight = [], current, onPick, 
   model: StackModel; laneIndex: (branch: string) => number; highlight?: string[]; current?: string;
   onPick: (b: string) => void; title: string; trunkInfo?: ReactNode;
 }) {
+  const branchColor = useBranchColor();
   const rows = useMemo(() => treeRows(model), [model]);
   const grouped = useMemo(() => groupBranches(rows, model), [rows, model]);
   const [limit, setLimit] = useState(BRANCH_PAGE_SIZE);

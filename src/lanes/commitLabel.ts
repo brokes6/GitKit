@@ -38,3 +38,24 @@ export function shortDate(iso: string, now = new Date(), locale?: string): strin
   if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString(locale, { month: "short", day: "numeric" });
   return d.toLocaleDateString(locale, { year: "numeric", month: "numeric", day: "numeric" });
 }
+
+/** Local calendar day of a commit, for grouping rows under one date heading. */
+export function dayKey(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toDateString();
+}
+
+/** A date heading: "今天" / "昨天" by name, otherwise the short date. */
+export function dayLabel(iso: string, now: Date, locale: string | undefined, names: { today: string; yesterday: string }): string {
+  const key = dayKey(iso);
+  if (!key) return "";
+  if (key === now.toDateString()) return names.today;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (key === yesterday.toDateString()) return names.yesterday;
+  const d = new Date(iso);
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.toLocaleDateString(locale, { month: "short", day: "numeric" })} ${d.toLocaleDateString(locale, { weekday: "short" })}`;
+  }
+  return d.toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" });
+}

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { ArrowDown, ArrowRight, ArrowUp, GitBranch, X } from "lucide-react";
-import { branchColor } from "../git";
+import { useBranchColor } from "./laneColors";
 import { getCurrentLanguage, tf, tx } from "../i18n";
 import type { LaneView } from "./laneLayout";
 import type { LaneCommit } from "./stackModel";
@@ -16,6 +16,7 @@ export function CommitPreview({ anchor, keyboard, view, commit, request, onClose
   anchor: HTMLElement; keyboard: boolean; view: LaneView; commit: LaneCommit; request?: LaneRequest;
   onClose: () => void; onOpenCommit: (hash: string) => void;
 }) {
+  const branchColor = useBranchColor();
   const ref = useRef<HTMLDivElement>(null);
   const trigger = useMemo(() => ({ current: anchor }), [anchor]);
   const [place, setPlace] = useState({ left: 0, top: 0, maxHeight: 0, above: false });

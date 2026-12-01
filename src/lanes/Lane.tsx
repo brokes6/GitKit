@@ -1,10 +1,10 @@
 import { ActionIcon } from "./ActionIcon";
-import { memo, useCallback } from "react";
+import { Fragment, memo, useCallback } from "react";
 import type { CSSProperties } from "react";
 import { Check, ChevronRight, CornerDownRight, GitMerge, FilePenLine, GitBranchPlus, GitPullRequest } from "lucide-react";
-import { branchColor } from "../git";
+import { useBranchColor } from "./laneColors";
 import { getLanguage, tf, tx } from "../i18n";
-import { parseMerge, shortDate } from "./commitLabel";
+import { dayKey, dayLabel, parseMerge } from "./commitLabel";
 import { LaneCapsule } from "./LaneCapsule";
 import type { LaneFlowStep, LaneView } from "./laneLayout";
 import type { LaneCommit } from "./stackModel";
@@ -33,9 +33,11 @@ export function EmptyLane({ first, trunk, onCreate }: { first: boolean; trunk: s
 export const Lane = memo(function Lane({ model, view, slot, index, focused, current, previewHash, working, changes, request, createRequestLabel, requestDrag, handlers }: LaneProps) {
   const key = slot.key;
   const pick = useCallback((branch: string) => handlers.onPick(key, branch), [handlers, key]);
+  const branchColor = useBranchColor();
   const style = { "--lk-branch": branchColor(view.id) } as CSSProperties;
+  const isCurrent = current === view.id;
 
-  return <section className="lk-lane" data-lane-id={view.id} aria-label={view.id}>
+  return <section className="lk-lane" data-lane-id={view.id} aria-label={view.id} style={style}>
     <div className="lk-lane-top" onPointerDown={(e) => handlers.onDragStart(e, slot.key)}
       onContextMenu={(e) => handlers.onContextMenu(e, { kind: "branch", branch: view.id, slotKey: slot.key })}
       title={tx("拖动以调整区域顺序")}>
@@ -44,7 +46,7 @@ export const Lane = memo(function Lane({ model, view, slot, index, focused, curr
     </div>
     <div className="lk-deck">
       <article className="lk-card" data-lane-card={view.id} data-branch={view.id}
-        data-focused={focused || undefined} style={style}
+        data-focused={focused || undefined} data-current={isCurrent || undefined} style={style}
         onPointerEnter={() => handlers.onHover(view.id)} onPointerLeave={() => handlers.onHover(null)}>
         <CardHeader view={view} slotKey={slot.key} current={current} request={request}
           sequential={model.longLived.length >= 2} requestDrag={requestDrag}
@@ -62,6 +64,8 @@ export const Lane = memo(function Lane({ model, view, slot, index, focused, curr
               : tx("还没有自己的提交")}</div>}
           {!view.isTrunk && view.fork && <ForkMarker branch={view.id} fork={view.fork} trunk={model.trunk} longLived={view.longLived} />}
         </div>
+        {/* A one-shot surge down the branch line after a push, pull, commit or new request. */}
+        <span className="lk-surge" aria-hidden="true" />
       </article>
     </div>
   </section>;
@@ -71,12 +75,8 @@ const CardHeader = memo(function CardHeader({ view, slotKey, current, request, c
   view: LaneView; slotKey: Slot["key"]; current?: string; handlers: LaneHandlers;
   request?: LaneRequest; createRequestLabel?: string; sequential: boolean; requestDrag?: LaneProps["requestDrag"];
 }) {
-  const { id, branch, isTrunk, role, rows, hidden } = view;
+  const { id, branch, isTrunk, rows, hidden } = view;
   const isCurrent = current === id;
-  const roleLabel = role === "parent" && current ? tf("{0} 的基础分支", current)
-    : role === "recent" ? tx("最近修改")
-    : role === "pinned" ? tx("已固定")
-    : role === "named" && !isTrunk ? tx("默认展示") : null;
   const lastCommit = rows[0];
   const mergedAt = view.merged ? view.flow.find((s) => s.merge && view.fork && s.into === view.fork.base)?.merge : undefined;
   const checkoutLabel = tf("切换到 {0}", id);
@@ -107,24 +107,24 @@ const CardHeader = memo(function CardHeader({ view, slotKey, current, request, c
           </button>}
       </div>
     </div>
-    <div className="lk-card-sub">
-      {isCurrent && <span className="lk-tag lk-tag-current">{tx("当前")}</span>}
-      {isTrunk && <span className="lk-tag">{tx("主干")}</span>}
+    {/* One meta line: state tags first, then the quiet count and age. The lane's
+        role (current, base, recent…) lives in the capsule above the card. */}
+    <div className="lk-card-meta">
+      {isCurrent && isTrunk && <span className="lk-tag">{tx("主干")}</span>}
       {view.longLived && !isTrunk && <span className="lk-tag" title={tx("会合入其他分支的长期分支，例如测试、预发环境")}>{tx("长期分支")}</span>}
       {view.merged && <span className="lk-tag lk-tag-ok" title={tf("最新提交已合并到 {0}", view.fork?.base ?? "")}>{tx("已合并")}</span>}
       {!branch.upstream && !isTrunk && <span className="lk-tag">{tx("未推送")}</span>}
-      {branch.ahead > 0 && <span className="lk-tag">↑{branch.ahead}</span>}
-      {branch.behind > 0 && <span className="lk-tag lk-tag-warn">↓{branch.behind}</span>}
+      {branch.ahead > 0 && <span className="lk-tag lk-tag-ahead" title={tf("有 {0} 个提交还没推送", branch.ahead)}>↑{branch.ahead}</span>}
+      {branch.behind > 0 && <span className="lk-tag lk-tag-warn" title={tf("远程有 {0} 个新提交", branch.behind)}>↓{branch.behind}</span>}
       {request && <RequestChip request={request} branch={id} onOpen={handlers.onOpenRequest} />}
-      {roleLabel && <span className="lk-card-role" title={roleLabel}>{roleLabel}</span>}
+      <span className="lk-card-stat">
+        {tf("{0} 个提交", rows.length + hidden)}
+        {mergedAt
+          ? <time dateTime={mergedAt.date}>{tf("{0}合并到 {1}", relTime(mergedAt.date), mergedAt.into)}</time>
+          : lastCommit && <time dateTime={lastCommit.date}>{relTime(lastCommit.date)}</time>}
+      </span>
     </div>
     {view.flow.length > 0 && <MergeFlow lane={id} steps={view.flow} sequential={sequential} handlers={handlers} />}
-    <div className="lk-card-meta">
-      <span>{tf("{0} 个提交", rows.length + hidden)}</span>
-      {mergedAt
-        ? <time dateTime={mergedAt.date}>{tf("{0}合并到 {1}", relTime(mergedAt.date), mergedAt.into)}</time>
-        : lastCommit && <time dateTime={lastCommit.date}>{relTime(lastCommit.date)}</time>}
-    </div>
   </header>;
 });
 
@@ -132,6 +132,7 @@ const CardHeader = memo(function CardHeader({ view, slotKey, current, request, c
 function MergeFlow({ lane, steps, sequential, handlers }: {
   lane: string; steps: LaneFlowStep[]; sequential: boolean; handlers: LaneHandlers;
 }) {
+  const branchColor = useBranchColor();
   return <div className="lk-flow" role="group" aria-label={tx("合入进度")} onClick={(e) => e.stopPropagation()}>
     <span className="lk-flow-label">{tx("合入")}</span>
     {steps.map(({ into, merge }, i) => {
@@ -253,7 +254,7 @@ const WorkingArea = memo(function WorkingArea({ working, changes, onOpen }: {
         </li>;
       })}
       {more > 0 && <li><button type="button" className="lk-working-file lk-working-more"
-        aria-label={tf("还有 {0} 个文件", more)} onClick={() => onOpen()}>+{more}</button></li>}
+        onClick={() => onOpen()}>{tf("还有 {0} 个文件", more)}</button></li>}
     </ul>
   </section>;
 });
@@ -265,13 +266,22 @@ const CommitList = memo(function CommitList({ commits, hidden, slot, previewHash
   const branch = slot.branch;
   const locale = getLanguage() === "en" ? "en-US" : "zh-CN";
   const now = new Date();
+  const days = { today: tx("今天"), yesterday: tx("昨天") };
   const clickHint = tx("单击查看分支信息，双击打开提交详情");
   return <ol className="lk-commits">
     {commits.map((c, index) => {
-      const showAuthor = index === 0 || commits[index - 1].author !== c.author || commits[index - 1].authorEmail !== c.authorEmail;
+      const previous = commits[index - 1];
+      // Rows are grouped under one date heading per day instead of repeating the date.
+      const newDay = !previous || dayKey(previous.date) !== dayKey(c.date);
+      const showAuthor = newDay || previous.author !== c.author || previous.authorEmail !== c.authorEmail;
       const merge = c.parents.length > 1 ? parseMerge(c.message) : null;
-      return <li key={c.hash} data-commit-hash={c.hash} className="lk-commit" title={`${c.short} · ${c.author} · ${c.message}\n${clickHint}`}
-        data-merge={merge ? true : undefined}
+      const when = new Date(c.date).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+      return <Fragment key={c.hash}>
+      {newDay && <li className="lk-commit-day" aria-hidden="true">
+        <span className="lk-rail" /><span>{dayLabel(c.date, now, locale, days)}</span>
+      </li>}
+      <li data-commit-hash={c.hash} className="lk-commit" title={`${c.short} · ${c.author} · ${when}\n${c.message}\n${clickHint}`}
+        data-merge={merge ? true : undefined} data-head={index === 0 || undefined}
         role="button" tabIndex={0} aria-haspopup="dialog" aria-expanded={previewHash === c.hash}
         aria-controls={previewHash === c.hash ? "lk-commit-preview" : undefined}
         onClick={(e) => { if (e.detail <= 1) onPreview(slot, c.hash, e.currentTarget, e.detail === 0); }}
@@ -285,9 +295,10 @@ const CommitList = memo(function CommitList({ commits, hidden, slot, previewHash
         <span className="lk-rail" aria-hidden="true"><i /></span>
         {merge ? <MergeLine source={merge.source} target={merge.target ?? branch} />
           : <span className="lk-commit-msg">{c.message}</span>}
-        <time className="lk-commit-date" dateTime={c.date}>{shortDate(c.date, now, locale)}</time>
-        {showAuthor && <span className="lk-avatar" style={{ background: c.color }} title={c.author}>{c.initials}</span>}
-      </li>;
+        <code className="lk-commit-hash">{c.short.slice(0, 7)}</code>
+        {showAuthor ? <span className="lk-avatar" style={{ background: c.color }} title={c.author}>{c.initials}</span> : <span />}
+      </li>
+      </Fragment>;
     })}
     {hidden > 0 && <li className="lk-commit-more">{tf("还有 {0} 个提交", hidden)}</li>}
   </ol>;
@@ -295,6 +306,7 @@ const CommitList = memo(function CommitList({ commits, hidden, slot, previewHash
 
 /** A merge commit as "source → target", each in its branch colour. */
 function MergeLine({ source, target }: { source: string; target: string }) {
+  const branchColor = useBranchColor();
   return <span className="lk-commit-msg lk-merge-line" aria-label={tf("合并 {0} 到 {1}", source, target)}>
     <GitMerge size={12} aria-hidden="true" className="lk-merge-icon" />
     <span className="lk-merge-branch lk-merge-source" style={{ "--lk-branch": branchColor(source) } as CSSProperties}>{source}</span>
@@ -307,12 +319,13 @@ const ForkMarker = memo(function ForkMarker({ branch, fork, trunk, longLived }: 
   branch: string; fork: NonNullable<LaneView["fork"]>; trunk: string; longLived: boolean;
 }) {
   const { base, hash, behind, explicit } = fork;
+  const branchColor = useBranchColor();
   const [before, after] = tx("从 {0} 分出").split("{0}");
 
   return <div className="lk-fork" data-fork-anchor={branch}>
     <CornerDownRight size={13} aria-hidden="true" />
     <span className="lk-fork-origin" title={tf("从 {0} 分出", base)}>
-      {before}<b style={{ color: base === trunk ? undefined : branchColor(base) }}>{base}</b>{after}
+      {before}<b style={base === trunk ? undefined : { "--lk-ink": branchColor(base) } as CSSProperties}>{base}</b>{after}
     </span>
     {hash && <code title={hash}>{hash.slice(0, 7)}</code>}
     {/* A long-lived branch is never "behind" its base in a way worth flagging. */}

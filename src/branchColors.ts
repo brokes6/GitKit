@@ -17,50 +17,87 @@ function nameHash(name: string): number {
   return (hash ^ (hash >>> 13)) >>> 0;
 }
 
-function hslRGB(hue: number, saturation: number, lightness: number): RGB {
-  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
-  const x = chroma * (1 - Math.abs((hue / 60) % 2 - 1));
-  const offset = lightness - chroma / 2;
-  const components: RGB = hue < 60 ? [chroma, x, 0] : hue < 120 ? [x, chroma, 0]
-    : hue < 180 ? [0, chroma, x] : hue < 240 ? [0, x, chroma]
-      : hue < 300 ? [x, 0, chroma] : [chroma, 0, x];
-  return [components[0] + offset, components[1] + offset, components[2] + offset];
+// Hue and chroma come from OKLCH so every branch is equally vivid. Lightness
+// is solved per hue for one relative luminance, which keeps the color at
+// least 3:1 against both the light and the dark app surfaces.
+const LUMINANCE = 0.205;
+const CHROMA_MIN = 0.12;
+const CHROMA_SPAN = 0.05;
+const AMBER_END = 125, AMBER_SPAN = 90;
+
+function oklchLinear(l: number, c: number, hue: number): RGB {
+  const h = hue * Math.PI / 180;
+  const a = c * Math.cos(h), b = c * Math.sin(h);
+  const l1 = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m1 = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s1 = (l - 0.0894841775 * a - 1.2914855480 * b) ** 3;
+  return [
+    4.0767416621 * l1 - 3.3077115913 * m1 + 0.2309699292 * s1,
+    -1.2684380046 * l1 + 2.6097574011 * m1 - 0.3413193965 * s1,
+    -0.0041960863 * l1 - 0.7034186147 * m1 + 1.7076147010 * s1,
+  ];
 }
 
-function luminance(rgb: RGB): number {
-  const linear = rgb.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
-  return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
-}
+const inGamut = (rgb: RGB) => rgb.every(value => value >= -1e-4 && value <= 1 + 1e-4);
+const encode = (value: number) => {
+  const v = Math.min(1, Math.max(0, value));
+  return v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+};
 
 function generatedColor(name: string, rotation = 0): string {
   const hash = nameHash(name);
-  const hue = (hash / 0x100000000 * 360 + rotation * 137.507764) % 360;
-  const saturation = 0.34 + ((hash >>> 8) & 255) / 255 * 0.18;
-  // Match brightness across hues so yellow stays readable on light surfaces
-  // and blue remains visible on dark surfaces. Return hex for existing alpha suffixes.
-  let low = 0, high = 1;
-  for (let step = 0; step < 12; step++) {
+  // Skip the amber band (OKLCH 35°–125°, including murky olive): the UI uses amber for uncommitted,
+  // behind and warning states, and a branch must never read as one.
+  const hue = (AMBER_END + ((hash / 0x100000000 * 360 + rotation * 137.507764) % 360) * (360 - AMBER_SPAN) / 360) % 360;
+  const chroma = CHROMA_MIN + ((hash >>> 8) & 255) / 255 * CHROMA_SPAN;
+  const at = (lightness: number): RGB => {
+    // Reduce chroma, never lightness, until the hue fits in sRGB.
+    let c = chroma, rgb = oklchLinear(lightness, c, hue);
+    while (!inGamut(rgb) && c > 0.02) rgb = oklchLinear(lightness, c -= 0.005, hue);
+    return rgb;
+  };
+  let low = 0.3, high = 0.9;
+  for (let step = 0; step < 16; step++) {
     const middle = (low + high) / 2;
-    if (luminance(hslRGB(hue, saturation, middle)) < 0.22) low = middle;
+    const [r, g, b] = at(middle).map(value => Math.min(1, Math.max(0, value)));
+    if (r * 0.2126 + g * 0.7152 + b * 0.0722 < LUMINANCE) low = middle;
     else high = middle;
   }
-  return "#" + hslRGB(hue, saturation, (low + high) / 2)
-    .map(value => Math.round(value * 255).toString(16).padStart(2, "0")).join("");
+  const rgb = at((low + high) / 2);
+  // Hex keeps existing alpha-suffix callers (`${color}66`) working.
+  return "#" + rgb.map(value => Math.round(encode(value) * 255).toString(16).padStart(2, "0")).join("");
 }
 
 function rgbOf(hex: string): RGB {
   return [Number.parseInt(hex.slice(1, 3), 16), Number.parseInt(hex.slice(3, 5), 16), Number.parseInt(hex.slice(5, 7), 16)];
 }
 
+// Perceptual (OKLab) distance: equal steps look equally different, unlike RGB.
+function labOf([r, g, b]: RGB): RGB {
+  const [lr, lg, lb] = [r, g, b].map(value => {
+    const v = value / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s];
+}
+
+// About 60° of hue at the generated chroma: neighbouring lanes never look alike.
+const DISTINCT = 0.14;
+
 function nextColor(name: string, assigned: readonly RGB[]): string {
+  const labs = assigned.map(labOf);
   let best = generatedColor(name), bestDistance = -1;
   for (let rotation = 0; rotation < 32; rotation++) {
     const color = rotation === 0 ? best : generatedColor(name, rotation);
-    const rgb = rgbOf(color);
-    const distance = assigned.reduce((minimum, other) => Math.min(minimum,
-      rgb.reduce((sum, value, channel) => sum + (value - other[channel]) ** 2, 0)), Infinity);
+    const lab = labOf(rgbOf(color));
+    const distance = labs.reduce((minimum, other) => Math.min(minimum, Math.hypot(...lab.map((value, i) => value - other[i]))), Infinity);
     if (distance > bestDistance) { best = color; bestDistance = distance; }
-    if (rotation === 0 && distance >= 60 ** 2) break;
+    if (distance >= DISTINCT) break;
   }
   return best;
 }

@@ -5,7 +5,7 @@ import type { LaneRole } from "./laneLayout";
 import type { StackModel } from "./stackModel";
 import { useDismiss } from "./useDismiss";
 import { usePresence } from "./usePresence";
-import { tx } from "../i18n";
+import { tf, tx } from "../i18n";
 
 /** The pill at the top of a lane; opens the branch tree to pick what the lane shows. */
 export const LaneCapsule = memo(function LaneCapsule({ model, branch, role, index, laneIndex, current, onPick }: {
@@ -19,11 +19,22 @@ export const LaneCapsule = memo(function LaneCapsule({ model, branch, role, inde
   const presence = usePresence(menu, popRef);
   const close = useCallback(() => setMenu(false), []);
   useDismiss(menu, capsuleRef, close, undefined, trigger);
+  const isCurrent = current === branch;
+  // The card below names the branch; the capsule says why this lane shows it.
+  const label = isCurrent ? tx("当前分支")
+    : branch === model.trunk ? tx("主干")
+    : role === "parent" ? tx("基础分支")
+    : role === "recent" ? tx("最近修改")
+    : role === "pinned" ? tx("已固定")
+    : tx("默认展示");
+  const detail = role === "parent" && current && !isCurrent ? tf("{0} 的基础分支", current) : label;
 
   return <div className="lk-capsule-wrap" ref={capsuleRef}>
-      <button type="button" ref={trigger} className="lk-capsule" data-role={role} aria-expanded={menu} onClick={() => setMenu((v) => !v)}>
+      <button type="button" ref={trigger} className="lk-capsule" data-role={role} data-current={isCurrent || undefined}
+        aria-expanded={menu} aria-label={tf("第 {0} 个卡片：{1}，更换显示的分支", index + 1, `${detail} · ${branch}`)}
+        title={detail} onClick={() => setMenu((v) => !v)}>
         <span className="lk-capsule-index">{index + 1}</span>
-        <span className="lk-capsule-name">{branch}</span>
+        <span className="lk-capsule-name">{label}</span>
         <ChevronDown size={13} aria-hidden="true" />
       </button>
       {presence.mounted && <div className="lk-popover lk-popover-down" ref={popRef} {...presence.attrs}>

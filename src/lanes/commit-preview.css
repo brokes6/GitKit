@@ -32,12 +32,12 @@
 }
 .lk-preview-branch { flex: 1; min-width: 0; }
 .lk-preview-branch strong {
-  display: block; font-size: 14px; line-height: 19px; font-weight: 680;
+  display: block; font-size: 14px; line-height: 19px; font-weight: 650;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .lk-preview-tags {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
-  margin-top: 3px; color: var(--lk-sec); font-size: 10.5px;
+  margin-top: 3px; color: var(--lk-sec); font-size: 11px;
 }
 .lk-preview-close {
   flex: 0 0 24px; height: 24px; display: grid; place-items: center;
@@ -48,7 +48,7 @@
 .lk-preview-facts {
   display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline;
   gap: 5px 10px; margin: 10px 0; padding: 9px 0 0; border-top: 1px solid var(--lk-border);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .lk-preview-facts dt, .lk-preview-facts [data-muted] { color: var(--lk-sec); }
 .lk-preview-facts dd { display: flex; align-items: center; gap: 5px; margin: 0; min-width: 0; }
@@ -65,20 +65,20 @@
 .lk-preview-commit { padding: 8px 9px; background: var(--lk-hover); border-radius: 9px; }
 .lk-preview-commit-label {
   display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
-  color: var(--lk-sec); font-size: 10.5px;
+  color: var(--lk-sec); font-size: 11px;
 }
 .lk-commit-preview code { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--lk-sec); }
 .lk-preview-commit p {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   margin: 4px 0 6px; overflow: hidden; overflow-wrap: anywhere; font-size: 12px; font-weight: 600;
 }
-.lk-preview-author { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--lk-sec); font-size: 10.5px; }
+.lk-preview-author { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--lk-sec); font-size: 11px; }
 .lk-preview-author .lk-avatar { flex: 0 0 15px; width: 15px; height: 15px; font-size: 8px; }
 .lk-preview-author time { margin-left: auto; flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lk-preview-details {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
   margin-top: 7px; padding: 5px 6px 2px; border: 0; border-radius: 7px; background: transparent;
-  color: var(--lk-text); font-size: 11.5px; font-weight: 650; text-align: left;
+  color: var(--lk-text); font-size: 12px; font-weight: 650; text-align: left;
 }
 .lk-preview-details:hover { background: var(--lk-hover); }
 .lk-commit[aria-expanded="true"] {

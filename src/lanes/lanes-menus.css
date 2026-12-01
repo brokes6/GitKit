@@ -35,13 +35,13 @@
 .lk-tree-scroll { max-height: min(52vh, 420px); overflow: auto; }
 .lk-tree-row, .lk-menu-row {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 10px;
-  border: 0; border-radius: 10px; background: transparent; text-align: left; font-size: 12.5px;
+  border: 0; border-radius: 10px; background: transparent; text-align: left; font-size: 13px;
 }
 .lk-tree-row:hover:not([aria-disabled]), .lk-menu-row:hover { background: var(--lk-hover); }
 .lk-tree-row[data-active], .lk-menu-row[data-active] { background: var(--lk-chip); }
 .lk-tree-row[data-empty] { opacity: 0.55; }
 .lk-tree-trunk { color: var(--lk-sec); font-weight: 650; }
-.lk-tree-trunk em { margin-left: auto; font-style: normal; font-size: 10.5px; color: var(--lk-muted); }
+.lk-tree-trunk em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--lk-muted); }
 .lk-tree-indent { position: relative; flex-shrink: 0; width: calc(var(--lk-depth) * 14px - 4px); align-self: stretch; }
 .lk-tree-indent::after {
   content: ""; position: absolute; right: 0; top: 0; width: 8px; height: 50%;
@@ -68,7 +68,7 @@
 .lk-tree-slot {
   width: 18px; height: 18px; border-radius: 6px; display: grid; place-items: center; flex-shrink: 0;
   background: color-mix(in srgb, var(--lk-accent) 18%, transparent); color: var(--lk-accent);
-  font-size: 10.5px; font-weight: 700;
+  font-size: 11px; font-weight: 700;
 }
 .lk-tree-none { padding: 10px; color: var(--lk-muted); font-size: 12px; }
 .lk-menu { min-width: 240px; }
@@ -89,7 +89,7 @@
 .lk-create { width: 360px; padding: 16px; }
 .lk-create form { display: flex; flex-direction: column; gap: 10px; }
 .lk-create-title { font-size: 14px; font-weight: 650; }
-.lk-create-label { margin-top: 2px; color: var(--lk-muted); font-size: 11.5px; font-weight: 600; }
+.lk-create-label { margin-top: 2px; color: var(--lk-muted); font-size: 12px; font-weight: 600; }
 .lk-base-options { display: flex; align-items: center; gap: 6px; }
 .lk-base-options > .lk-picker:has(.lk-picker-trigger:not([data-active])) { flex-shrink: 0; }
 .lk-base-option > svg { flex-shrink: 0; }
@@ -100,9 +100,10 @@
   color: var(--lk-sec); font: inherit; font-size: 12px; font-weight: 600;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* Selected base: a filled neutral chip, no colored frame. */
 .lk-base-option[data-active] {
-  border-color: var(--lk-accent); color: var(--lk-text);
-  background: color-mix(in srgb, var(--lk-accent) 12%, transparent);
+  border-color: transparent; color: var(--lk-text);
+  background: color-mix(in srgb, var(--lk-text) 12%, transparent);
 }
 
 /* ── branch picker (custom listbox) ─────────────────────────────────────── */
@@ -128,18 +129,18 @@
 }
 .lk-listbox-search input {
   flex: 1; min-width: 0; border: 0; outline: none; background: transparent;
-  color: var(--lk-text); font: inherit; font-size: 12.5px; user-select: text; -webkit-user-select: text;
+  color: var(--lk-text); font: inherit; font-size: 13px; user-select: text; -webkit-user-select: text;
 }
 
 .lk-listbox-scroll { max-height: 260px; overflow: auto; outline: none; scroll-padding: 4px; }
 .lk-listbox-row {
   display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px;
-  border-radius: 9px; font-size: 12.5px; cursor: pointer;
+  border-radius: 9px; font-size: 13px; cursor: pointer;
 }
 .lk-listbox-row[data-active] { background: var(--lk-hover); }
 .lk-listbox-row[aria-selected="true"] { background: var(--lk-chip); font-weight: 650; }
 .lk-listbox-row[data-trunk] { color: var(--lk-sec); font-weight: 650; }
-.lk-listbox-row em { font-style: normal; font-size: 10.5px; color: var(--lk-muted); }
+.lk-listbox-row em { font-style: normal; font-size: 11px; color: var(--lk-muted); }
 .lk-listbox-trunk-icon { flex-shrink: 0; }
 .lk-listbox-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lk-listbox-name mark {
@@ -172,7 +173,7 @@
 .lk-dock-inbox-badge {
   flex-shrink: 0; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
   display: grid; place-items: center; background: var(--lk-accent); color: #fff;
-  font-size: 9.5px; font-weight: 700; line-height: 1;
+  font-size: 10px; font-weight: 700; line-height: 1;
 }
 
 /* A closing menu/list never sits in the way of the next click. */

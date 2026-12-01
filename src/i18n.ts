@@ -5,6 +5,12 @@ export type Language = "zh-CN" | "en";
 
 const EN: Record<string, string> = {
   // Branch lanes workspace
+  "今天": "Today",
+  "昨天": "Yesterday",
+  "基础分支": "Base branch",
+  "第 {0} 个卡片：{1}，更换显示的分支": "Card {0}: {1}. Change the branch shown",
+  "有 {0} 个提交还没推送": "{0} commits not pushed yet",
+  "远程有 {0} 个新提交": "{0} new commits on the remote",
   "复制提交信息": "Copy commit message",
   "提交信息": "Commit message",
   "合并到当前分支（{0}）": "Merge into current branch ({0})",

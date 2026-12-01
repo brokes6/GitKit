@@ -3,7 +3,7 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import { ArrowRight, FileText, GitBranchPlus, GitPullRequestArrow, ArrowRightLeft } from "lucide-react";
 import { LaneContextMenu } from "./LaneContextMenu";
 import { CommitPreview } from "./CommitPreview";
-import { branchColor } from "../git";
+import { LaneColorsProvider, useBranchColor } from "./laneColors";
 import { toast } from "sonner";
 import { buildStackModel } from "./stackModel";
 import { buildLaneViews, laneLinks, selectLaneIds } from "./laneLayout";
@@ -161,6 +161,43 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     });
     return () => cancelAnimationFrame(raf);
   }, [slots, count]);
+
+  // Success moments: when a shown branch finishes a push or pull, gains a new
+  // tip, or gets its first request, a surge runs down its line and the field
+  // ripples from its dot. Only changes between two loads of the same repository count.
+  const marks = useRef<{ path: string; byLane: Map<string, readonly [number, number, string, boolean]> } | null>(null);
+  const requests = props.requests;
+  useEffect(() => {
+    if (!model) return;
+    const before = marks.current?.path === path ? marks.current.byLane : null;
+    const byLane = new Map(views.map((v) =>
+      [v.id, [v.branch.ahead, v.branch.behind, v.branch.head, !!requests?.[v.id]] as const]));
+    marks.current = { path, byLane };
+    if (!before) return;
+    const stage = stageRef.current;
+    const root = stage?.closest(".lk-root");
+    if (!stage || !root) return;
+    for (const [id, [ahead, behind, head, requested]] of byLane) {
+      const was = before.get(id);
+      if (!was) continue;
+      const pushed = was[0] > 0 && ahead === 0;
+      const pulled = was[1] > 0 && behind === 0;
+      const moved = was[2] !== head && ahead >= was[0];
+      if (!pushed && !pulled && !moved && (was[3] || !requested)) continue;
+      const card = stage.querySelector<HTMLElement>(`[data-lane-card="${CSS.escape(id)}"]`);
+      if (!card) continue;
+      // The surge ends where the branch line does: the oldest listed row or the fork marker.
+      const end = card.querySelector(".lk-fork") ?? card.querySelector(".lk-commits > :last-child");
+      const top = card.getBoundingClientRect().top;
+      const length = end ? Math.min(end.getBoundingClientRect().bottom, card.getBoundingClientRect().bottom) - top - 24 : 0;
+      card.style.setProperty("--lk-surge-length", `${Math.max(80, Math.round(length))}px`);
+      card.removeAttribute("data-surge");
+      void card.offsetWidth; // restart the animation when two moments arrive close together
+      card.setAttribute("data-surge", "");
+      const box = root.getBoundingClientRect(), r = card.getBoundingClientRect();
+      pixelRef.current?.ripple(r.left - box.left + 22, r.top - box.top + 24);
+    }
+  }, [model, views, path, requests]);
 
   const [focus, setFocus] = useState<{ slotKey: number; branch: string } | null>(null);
   const [preview, setPreview] = useState<CommitPreviewTarget | null>(null);
@@ -517,6 +554,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
   const linkVersion = `${slots.map((s) => s.branch).join("|")}:${count}:${drag ? "d" : ""}`;
 
   return (
+    <LaneColorsProvider path={path} branches={branches} visible={views.map((view) => view.id)}>
     <div className="lk-root" data-theme={theme} style={tokens} data-request-drag={requestDrag ? true : undefined}>
       <WorkspaceBackground ref={pixelRef} />
       <style ref={hoverStyle} />
@@ -580,6 +618,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
         onCloseCreate={() => setCreate(null)} onSubmitCreate={submitCreate}
         existing={branches.filter(b => !b.isRemote).map(b => b.name)} demo={demo} />
     </div>
+    </LaneColorsProvider>
   );
 }
 
@@ -588,6 +627,7 @@ const EMPTY_WORKING: LanesWorkspaceProps["working"] = [];
 /** The pill that follows the pointer while a branch is dragged onto another lane. */
 const RequestGhost = forwardRef<HTMLDivElement, { source: string; target: string | null; existing: boolean }>(
   function RequestGhost({ source, target, existing }, ref) {
+    const branchColor = useBranchColor();
     return <div className="lk-drag-ghost" ref={ref} aria-hidden="true" data-over={target ? true : undefined}>
       <span className="lk-drag-ghost-branch" style={{ "--lk-branch": branchColor(source) } as CSSProperties}>
         <span className="lk-dot" />{source}

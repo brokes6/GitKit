@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { createProjectReadQueue } from "../projectReadQueue";
 import type { ProjectStatusSummary } from "../projectOverview";
-import { branchColor } from "../git";
+import { useBranchColor } from "./laneColors";
 import { BranchPicker } from "./BranchPicker";
 import { BranchTree } from "./BranchTree";
 import type { LaneBranch, StackModel } from "./stackModel";
@@ -38,6 +38,7 @@ export function Dock({ project, projects, model, demo, status, changes, current,
   onOpenCreate: () => void; onCloseCreate: () => void; onSubmitCreate: (name: string, base: string) => void;
   existing: string[];
 }) {
+  const branchColor = useBranchColor();
   const [menu, setMenu] = useState<DockMenu>(null);
   const ref = useRef<HTMLElement>(null);
   const hasModel = model !== null;
@@ -268,6 +269,7 @@ function CreatePopover({ trigger, popRef, attrs, open, model, initialBase, commi
   model: StackModel; initialBase: string; commit?: CreateRequest["commit"]; busy: boolean; existing: string[];
   onClose: () => void; onSubmit: (name: string, base: string) => void;
 }) {
+  const branchColor = useBranchColor();
   const [name, setName] = useState("");
   const [base, setBase] = useState(initialBase);
   const inputRef = useRef<HTMLInputElement>(null);
