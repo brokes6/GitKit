@@ -7,19 +7,23 @@ import { mrErrorMessage } from "../src/mergeRequestHelpers.ts";
 
 const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
 const section = source.slice(source.indexOf("const MR_NOTIFICATIONS_KEY"), source.indexOf("interface MrNotificationNotice"));
-const compiled = ts.transpileModule(section + "\nexport { loadMrNotifications, MrNotificationSettings };", {
+const compiled = ts.transpileModule(section + "\nexport { loadMrNotifications, loadReviewTone, MrNotificationSettings, REVIEW_SOUND_KEY };", {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 
-function fixture({ preference = null, error } = {}) {
+function fixture({ preference = null, soundPreference = null, tonePreference = null, error } = {}) {
   const state = [], calls = [];
-  let cursor = 0, changed;
+  let cursor = 0, changed, soundChanged, toneChanged;
   const exports = {};
   runInNewContext(compiled, {
     exports, mrErrorMessage, tx: value => value, getCurrentLanguage: () => "en", isTauri: () => true,
-    localStorage: { getItem: () => preference },
+    localStorage: { getItem: key => ({
+      "gitkit.gitlab.notifications": preference,
+      "gitkit.reviews.sound": soundPreference,
+      "gitkit.reviews.tone": tonePreference,
+    })[key] ?? null },
     async invoke(command, args) {
-      calls.push([command, args.english]);
+      calls.push([command, args.english, args.sound]);
       if (error) throw { kind: "notification", message: error };
     },
     useState(initial) {
@@ -33,14 +37,19 @@ function fixture({ preference = null, error } = {}) {
       return { jsx, jsxs: jsx, Fragment: "fragment" };
     },
   });
-  const render = enabled => {
+  const render = (enabled, soundEnabled = exports.loadMrNotifications(exports.REVIEW_SOUND_KEY),
+    tone = toneChanged ?? exports.loadReviewTone()) => {
     cursor = 0;
-    const node = exports.MrNotificationSettings({ enabled, onChange: value => { changed = value; } });
-    const [alertRow, systemRow] = node.props.children;
-    return { toggle: alertRow.props.children.props, send: systemRow.props.children.props,
+    const node = exports.MrNotificationSettings({ enabled, soundEnabled, tone,
+      onChange: value => { changed = value; }, onSoundChange: value => { soundChanged = value; },
+      onToneChange: value => { toneChanged = value; } });
+    const [alertRow, soundRow, toneRow, systemRow] = node.props.children;
+    const [select, preview] = toneRow.props.children.props.children;
+    return { toggle: alertRow.props.children.props, sound: soundRow.props.children.props, send: systemRow.props.children.props,
+      select: select.props, preview: preview.props, previewError: toneRow.props.description?.props,
       result: systemRow.props.description.props.children[1]?.props };
   };
-  return { ...exports, render, calls, changed: () => changed };
+  return { ...exports, render, calls, changed: () => changed, soundChanged: () => soundChanged };
 }
 
 test("MR notifications default to on and remember when disabled", () => {
@@ -54,15 +63,54 @@ test("MR notifications default to on and remember when disabled", () => {
 });
 
 test("the system test works while automatic alerts are off and reports only a request", async () => {
-  const settings = fixture({ preference: "off" });
+  const settings = fixture({ preference: "off", tonePreference: "double" });
   settings.render(false).send.onClick();
   assert.equal(settings.render(false).send.disabled, true);
   await new Promise(resolve => setImmediate(resolve));
   const { send, result } = settings.render(false);
-  assert.deepEqual(settings.calls, [["mr_test_notification", true]]);
+  assert.deepEqual(settings.calls, [["mr_test_notification", true, "double"]]);
   assert.equal(send.disabled, false);
   assert.equal(result.role, "status");
   assert.match(result.children, /已请求发送/);
+});
+
+test("the sound preference is separate from automatic alerts and controls the test sound", async () => {
+  const settings = fixture({ soundPreference: "off" });
+  assert.equal(settings.loadMrNotifications(), true);
+  const { sound, send } = settings.render(true);
+  assert.equal(sound["aria-checked"], false);
+  sound.onClick();
+  assert.equal(settings.soundChanged(), true);
+  send.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(settings.calls, [["mr_test_notification", true, null]]);
+});
+
+test("opens on the saved tone and previews the new selection while alerts and sound are disabled", async () => {
+  const settings = fixture({ preference: "off", soundPreference: "off", tonePreference: "double" });
+  const { select } = settings.render(false);
+  assert.equal(select.value, "double");
+  assert.deepEqual(Array.from(select.children, option => option.props.value), ["tap", "double", "chime"]);
+  select.onChange({ currentTarget: { value: "chime" } });
+  const { preview, select: updated } = settings.render(false);
+  assert.equal(updated.value, "chime");
+  preview.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(settings.calls, [["mr_preview_notification_sound", undefined, "chime"]]);
+});
+
+test("missing or unknown stored tones fall back to the soft tap", () => {
+  assert.equal(fixture().loadReviewTone(), "tap");
+  assert.equal(fixture({ tonePreference: "unrecognized" }).loadReviewTone(), "tap");
+});
+
+test("an error from the native sound preview is reported alongside the picker", async () => {
+  const settings = fixture({ error: "audio output unavailable" });
+  settings.render(true).preview.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  const { previewError } = settings.render(true);
+  assert.equal(previewError.role, "alert");
+  assert.match(previewError.children, /audio output unavailable/);
 });
 
 test("a native dispatch error is shown as an alert", async () => {

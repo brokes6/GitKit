@@ -35,8 +35,12 @@ libc = "0.2"
 core-foundation = "0.10"
 hyper-util = { version = "0.1", features = ["client-proxy"] }
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSSound", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSNotification", "NSOperation", "NSString", "block2"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Media_Audio"] }
 
 [target."cfg(not(any(target_os = \"android\", target_os = \"ios\")))".dependencies]
 tauri-plugin-window-state = "2"

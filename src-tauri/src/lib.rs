@@ -6,6 +6,7 @@ mod daily_check;
 mod github_token;
 mod merge_requests;
 mod network;
+mod review_sound;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -53,6 +54,7 @@ pub fn run() {
             merge_requests::mr_configure,
             merge_requests::mr_set_notifications,
             merge_requests::mr_test_notification,
+            merge_requests::mr_preview_notification_sound,
             merge_requests::mr_ack_notification,
             merge_requests::mr_visibility,
             merge_requests::mr_refresh,

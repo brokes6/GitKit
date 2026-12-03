@@ -145,7 +145,7 @@ function GithubInbox({ accounts, onOpen }: {
 }) {
   return <div className="gkm-list-body">{accounts.map(account =>
     <section key={account.url + "/" + account.login}>
-      <div className="gkm-list-count"><strong>@{account.login}</strong><span>{new URL(account.url).host}</span></div>
+      <div className="gkm-inbox-account"><strong>@{account.login}</strong><span>{new URL(account.url).host}</span></div>
       {account.error && <Banner tone="error">{translateNativeMessage(account.error)}{account.items && <small>{tx("正在显示上次同步的结果。")}</small>}</Banner>}
       {account.items === null ? !account.error && <MergeRequestListSkeleton /> :
         account.items.length === 0 ? <EmptyState title={tx("没有相关的开放请求")} /> :
@@ -153,8 +153,8 @@ function GithubInbox({ accounts, onOpen }: {
           onClick={() => onOpen(account, item)}>
           <span className="gkm-row-top"><GitPullRequest size={14} aria-hidden="true" /><span className="gkm-row-title">{item.title}</span>
             <ExternalLink size={13} aria-hidden="true" /></span>
-          <span className="gkm-row-project">{item.repository} #{item.number}</span>
-          <span className="gkm-row-roles">{[item.roles & 1 ? tx("我审核") : "", item.roles & 2 ? tx("指派给我") : ""].filter(Boolean).join(" · ")}</span>
+          <span className="gkm-row-project" title={item.repository}>{item.repository} #{item.number}</span>
+          <span className="gkm-row-meta"><span className="gkm-row-roles">{[item.roles & 1 ? tx("我审核") : "", item.roles & 2 ? tx("指派给我") : ""].filter(Boolean).join(" · ")}</span></span>
         </button>)}
     </section>)}</div>;
 }
@@ -174,10 +174,9 @@ export interface MergeRequestPopoverProps {
   onSelect: (mrId: number) => void;
   onRefresh: () => void | Promise<unknown>;
   onConfigure?: () => void;
-  repository?: string | null;
 }
 
-export function MergeRequestPopover({ theme, snapshot, configured, error, open, anchorRef, onClose, onSelect, onRefresh, onConfigure, repository, githubAccounts, githubSelected, onProvider, onOpenGithub }: MergeRequestPopoverProps) {
+export function MergeRequestPopover({ theme, snapshot, configured, error, open, anchorRef, onClose, onSelect, onRefresh, onConfigure, githubAccounts, githubSelected, onProvider, onOpenGithub }: MergeRequestPopoverProps) {
   const [present, setPresent] = useState(open);
   const openRef = useRef(open);
   openRef.current = open;
@@ -190,9 +189,7 @@ export function MergeRequestPopover({ theme, snapshot, configured, error, open, 
   const contextRef = useRef<string | null>(snapshot?.contextKey ?? null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
-  const [allProjects, setAllProjects] = useState(false);
-  const scoped = !!repository && !allProjects;
-  const items = (snapshot?.items || []).filter(item => !scoped || item.projectPathWithNamespace === repository);
+  const items = snapshot?.items ?? [];
   const visible = filter === "all" ? items : items.filter(item => item.roles.includes(filter));
   const failure = error || refreshError || snapshot?.error?.message || null;
   const authError = snapshot?.error?.kind === "unauthorized" || snapshot?.error?.kind === "invalid_config";
@@ -201,7 +198,10 @@ export function MergeRequestPopover({ theme, snapshot, configured, error, open, 
 
   useLayoutEffect(() => {
     if (open) setPresent(true);
-    if (popoverRef.current) popoverRef.current.inert = !open;
+    const popover = popoverRef.current;
+    if (!popover) return;
+    popover.inert = !open;
+    if (open && !popover.contains(document.activeElement)) popover.focus({ preventScroll: true });
   }, [open, present]);
 
   useEffect(() => {
@@ -215,19 +215,18 @@ export function MergeRequestPopover({ theme, snapshot, configured, error, open, 
   }, [open, present]);
 
   useLayoutEffect(() => {
-    const context = JSON.stringify([snapshot?.contextKey, repository]);
+    const context = snapshot?.contextKey ?? null;
     if (contextRef.current !== context) {
       contextRef.current = context;
       scrollPositions.current = { all: 0, reviewer: 0, assignee: 0, author: 0 };
       setFilter("all");
-      setAllProjects(false);
       setRefreshError(null);
     }
-  }, [snapshot?.contextKey, repository]);
+  }, [snapshot?.contextKey]);
 
   useLayoutEffect(() => {
     if (open && listRef.current) listRef.current.scrollTop = scrollPositions.current[filter];
-  }, [open, filter]);
+  }, [open, filter, githubSelected, snapshot?.contextKey]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -241,8 +240,8 @@ export function MergeRequestPopover({ theme, snapshot, configured, error, open, 
       const offsetTop = viewport?.offsetTop || 0;
       const width = viewport?.width || window.innerWidth;
       const rect = anchor.getBoundingClientRect();
-      const popupWidth = Math.min(380, Math.max(0, width - 16));
-      const height = Math.min(configured || githubSelected ? 600 : 270, Math.max(0, rect.top - offsetTop - 16));
+      const popupWidth = Math.min(400, Math.max(0, width - 16));
+      const height = Math.min(configured || githubSelected ? 500 : 270, Math.max(0, rect.top - offsetTop - 16));
       popover.style.width = `${popupWidth}px`;
       popover.style.height = `${height}px`;
       const centeredLeft = rect.left + (rect.width - popupWidth) / 2;
@@ -311,30 +310,49 @@ export function MergeRequestPopover({ theme, snapshot, configured, error, open, 
   const filters: Array<[ListFilter, string]> = [["all", "全部"], ["reviewer", "我审核"], ["assignee", "指派给我"], ["author", "我发起"]];
   const configure = onConfigure && <button className="gkm-button gkm-button-primary" type="button" onClick={onConfigure}><KeyRound size={14} aria-hidden="true" />{tx("连接 GitLab 账号")}</button>;
   return createPortal(<div ref={popoverRef} id="gkm-mr-popover" className={`gkm-popover ${open ? "gk-modal-in" : "gk-modal-out"}`}
-    style={{ ...themeStyle(theme), pointerEvents: open ? undefined : "none" }} role="dialog" aria-modal={false} aria-hidden={!open || undefined} aria-labelledby="gkm-list-title"
+    style={{ ...themeStyle(theme), pointerEvents: open ? undefined : "none" }} role="dialog" tabIndex={-1} aria-modal={false} aria-hidden={!open || undefined} aria-labelledby="gkm-list-title"
     onAnimationEnd={event => {
       if (!openRef.current && event.currentTarget === event.target && event.animationName === "gk-modal-out") setPresent(false);
     }}>
-    <header className="gkm-list-head"><div><h2 id="gkm-list-title">{githubSelected ? tx("GitHub 审阅") : tx("GitLab 审阅")}</h2><p title={snapshot?.instanceUrl ?? undefined}>{githubSelected ? tx("所有项目") : scoped ? repository : tx("所有项目")}{!githubSelected && snapshot?.user && ` · @${snapshot.user.username}`}</p></div>{!githubSelected && <button className="gkm-icon-button" type="button" aria-label={tx("刷新合并请求")} title={tx("刷新合并请求")} onClick={refresh} disabled={!configured || busy}><RefreshCw size={15} className={busy ? "gkm-spin" : undefined} aria-hidden="true" /></button>}<button className="gkm-icon-button" type="button" aria-label={tx("关闭合并请求")} onClick={() => { onClose("button"); anchorRef.current?.focus(); }}><X size={16} aria-hidden="true" /></button></header>
-    {configured && githubAccounts.length > 0 && <div className="gkm-filters">
-      {["GitLab", "GitHub"].map(provider => <button key={provider} type="button" aria-pressed={(provider === "GitHub") === githubSelected}
-        className={(provider === "GitHub") === githubSelected ? "is-selected" : ""} onClick={() => onProvider(provider === "GitHub")}>{provider}</button>)}
-    </div>}
+    <header className="gkm-inbox-head">
+      <div className="gkm-list-head">
+        <div>
+          <h2 id="gkm-list-title">{githubSelected ? tx("GitHub 审阅") : tx("GitLab 审阅")}</h2>
+          <p title={githubSelected ? undefined : snapshot?.instanceUrl ?? undefined}>
+            {tx("所有项目")}{!githubSelected && snapshot?.user && ` · @${snapshot.user.username}`}
+          </p>
+        </div>
+        {configured && !githubSelected && <button className="gkm-icon-button" type="button" aria-label={tx("刷新合并请求")} title={tx("刷新合并请求")} onClick={refresh} disabled={busy}>
+          <RefreshCw size={15} className={busy ? "gkm-spin" : undefined} aria-hidden="true" />
+        </button>}
+        <button className="gkm-icon-button" type="button" aria-label={tx("关闭")} onClick={() => { onClose("button"); anchorRef.current?.focus(); }}><X size={16} aria-hidden="true" /></button>
+      </div>
+      {configured && githubAccounts.length > 0 && <div className="gkm-providers" role="radiogroup" aria-label={tx("审阅平台")}>
+        {["GitLab", "GitHub"].map(provider => <label className="gkm-inbox-choice" key={provider}>
+          <input type="radio" name="gkm-inbox-provider" checked={(provider === "GitHub") === githubSelected}
+            onChange={() => onProvider(provider === "GitHub")} />
+          <span>{provider}</span>
+        </label>)}
+      </div>}
+      {!githubSelected && configured && <div className="gkm-filters" role="radiogroup" aria-label={tx("按我的角色筛选")}>
+        {filters.map(([value, label]) => <label className="gkm-inbox-choice" key={value}>
+          <input type="radio" name="gkm-inbox-role" checked={filter === value} onChange={() => setFilter(value)} />
+          <span>{tx(label)}{hasCache && <small>{value === "all" ? items.length : items.filter(item => item.roles.includes(value)).length}</small>}</span>
+        </label>)}
+      </div>}
+    </header>
     {githubSelected ? <GithubInbox accounts={githubAccounts} onOpen={onOpenGithub} /> : <>
-    {configured && hasCache && <div className="gkm-list-count">{repository && <select aria-label={tx("项目范围")} value={scoped ? "repo" : "all"} onChange={event => {
-      setAllProjects(event.target.value === "all"); scrollPositions.current = { all: 0, author: 0, reviewer: 0, assignee: 0 };
-      if (listRef.current) listRef.current.scrollTop = 0;
-    }}><option value="repo">{tx("当前仓库")}</option><option value="all">{tx("所有项目")}</option></select>}<span>{tf("{0} 条相关请求", items.length)}</span></div>}
-    {configured && <div className="gkm-filters" aria-label={tx("按我的角色筛选")}>{filters.map(([value, label]) => <button type="button" key={value} aria-pressed={filter === value} className={filter === value ? "is-selected" : ""} onClick={() => setFilter(value)}>{tx(label)}{hasCache && <span>{value === "all" ? items.length : items.filter(item => item.roles.includes(value)).length}</span>}</button>)}</div>}
     <div className="gkm-list-body" ref={listRef} onScroll={event => { scrollPositions.current[filter] = event.currentTarget.scrollTop; }}>
       {!configured ? <EmptyState action={configure} title={tx("连接账号，查看相关请求")}>{tx("连接 GitLab 账号，同步所有项目中由你审核、指派给你和你发起的合并请求。")}</EmptyState> : <>
         {failure && <Banner tone="error" action={authError && onConfigure ? <button className="gkm-text-button" type="button" onClick={onConfigure}>{tx("更新凭据")}</button> : undefined}>{translateNativeMessage(failure)}{hasCache && <small>{tx("正在显示上次同步的结果。")}</small>}</Banner>}
         {snapshot?.stale && !failure && <Banner>{tx("缓存可能已过期，刷新后确认最新状态。")}</Banner>}
         {snapshot?.persistenceError && <Banner>{tx("已读记录保存失败，下次启动可能再次显示新提醒。")}</Banner>}
-        {!hasCache && busy ? <MergeRequestListSkeleton /> : !hasCache && failure ? <EmptyState title={tx("暂时无法同步")}>{tx("连接恢复后可以重试。")}{configure}</EmptyState> : visible.length === 0 ? <EmptyState title={filter === "all" ? tx("没有相关的开放请求") : tx("这个角色下暂无请求")}>{filter === "all" ? tx("新请求会在这里出现。") : tx("可以切换到全部，查看其他相关请求。")}</EmptyState> : visible.map(item => <MergeRequestRow key={item.id} item={item} unread={!!snapshot?.unseenIds.includes(item.id)} onSelect={onSelect} />)}
+        {!hasCache && busy ? <MergeRequestListSkeleton /> : !hasCache && failure ? <EmptyState title={tx("暂时无法同步")} action={configure}>{tx("连接恢复后可以重试。")}</EmptyState> : visible.length === 0 ? <EmptyState title={filter === "all" ? tx("没有相关的开放请求") : tx("这个角色下暂无请求")}>
+          {filter !== "all" && tx("可以切换到全部，查看其他相关请求。")}
+        </EmptyState> : visible.map(item => <MergeRequestRow key={item.id} item={item} unread={!!snapshot?.unseenIds.includes(item.id)} onSelect={onSelect} />)}
       </>}
     </div>
-    {configured && <footer className="gkm-list-foot"><span>{busy ? tx("正在同步…") : hasCache ? tf("上次同步 {0}", dateLabel(snapshot!.lastCheckedAt)) : tx("同步所有项目的相关请求")}</span></footer>}</>}
+    {configured && <footer className="gkm-list-foot"><Clock3 size={12} aria-hidden="true" /><span>{busy ? tx("正在同步…") : hasCache ? tf("上次同步 {0}", dateLabel(snapshot!.lastCheckedAt)) : tx("尚未同步")}</span></footer>}</>}
   </div>, document.body);
 }
 

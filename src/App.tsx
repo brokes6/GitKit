@@ -38,7 +38,7 @@ import {
   authorColor, authorInitials, loadFileHistory, loadFileTraceDiff, loadFileBlame,
   localMergePreview, mergeLocal, loadRepoOperation, continueMerge, abortMerge, continueCherryPick, abortCherryPick, mergeTool, loadProjectOverview,
 } from "./git";
-import type { DepInfo, Tag, RepoInfo, CreatedRepo, CloneProgress, GitProgress, BehindBranch, WorkingTreeChanged, ForcePushPreview, FileHistoryPage, FileTraceDiff, FileBlame, LocalMergePreview, RepositoryOperation } from "./git";
+import type { DepInfo, Tag, RepoInfo, CreatedRepo, CloneProgress, GitProgress, BehindBranch, WorkingTreeChanged, ForcePushPreview, FileHistoryPage, FileTraceDiff, FileBlame, LocalMergePreview, RepositoryOperation, GhAccount } from "./git";
 import { highlightDiffRows } from "./diffSyntax";
 import { MergeRequestDiffComment, MergeRequestLineDiscussions, type MrLineCommentActions } from "./MergeRequestDiffComment";
 import { isMrCommentableLine, mrCommentLineKey, mrLineDiscussionIndex } from "./mrDiffCommentHelpers";
@@ -3974,26 +3974,61 @@ function CliConnectDialog({ provider, initialUrl, initialLogin, onClose, onConne
 }
 
 const MR_NOTIFICATIONS_KEY = "gitkit.gitlab.notifications";
+const REVIEW_SOUND_KEY = "gitkit.reviews.sound";
+const REVIEW_TONE_KEY = "gitkit.reviews.tone";
+const REVIEW_TONES = [
+  { id: "tap", label: "轻点" },
+  { id: "double", label: "双音" },
+  { id: "chime", label: "清铃" },
+] as const;
+type ReviewTone = (typeof REVIEW_TONES)[number]["id"];
 
-function loadMrNotifications(): boolean {
-  try { return localStorage.getItem(MR_NOTIFICATIONS_KEY) !== "off"; }
+function loadMrNotifications(key = MR_NOTIFICATIONS_KEY): boolean {
+  try { return localStorage.getItem(key) !== "off"; }
   catch { return true; }
 }
 
-function MrNotificationSettings({ enabled, onChange }: { enabled: boolean; onChange: (enabled: boolean) => void }) {
+function loadReviewTone(): ReviewTone {
+  try {
+    const saved = localStorage.getItem(REVIEW_TONE_KEY);
+    return REVIEW_TONES.find(tone => tone.id === saved)?.id ?? REVIEW_TONES[0].id;
+  } catch {
+    return REVIEW_TONES[0].id;
+  }
+}
+
+function MrNotificationSettings({ enabled, onChange, soundEnabled, onSoundChange, tone, onToneChange }: {
+  enabled: boolean; onChange: (enabled: boolean) => void;
+  soundEnabled: boolean; onSoundChange: (enabled: boolean) => void;
+  tone: ReviewTone; onToneChange: (tone: ReviewTone) => void;
+}) {
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<{ message: string; error?: boolean } | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const audioBusy = testing || previewing || !isTauri();
 
   const testNotification = async () => {
     setTesting(true);
     setResult(null);
     try {
-      await invoke("mr_test_notification", { english: getCurrentLanguage() === "en" });
+      await invoke("mr_test_notification", { english: getCurrentLanguage() === "en", sound: soundEnabled ? tone : null });
       setResult({ message: tx("已请求发送。没看到通知时，请检查系统通知设置。") });
     } catch (error) {
       setResult({ message: mrErrorMessage(error), error: true });
     } finally {
       setTesting(false);
+    }
+  };
+  const previewTone = async () => {
+    setPreviewing(true);
+    setPreviewError(null);
+    try {
+      await invoke("mr_preview_notification_sound", { sound: tone });
+    } catch (error) {
+      setPreviewError(mrErrorMessage(error));
+    } finally {
+      setPreviewing(false);
     }
   };
 
@@ -4002,11 +4037,29 @@ function MrNotificationSettings({ enabled, onChange }: { enabled: boolean; onCha
       <button type="button" className="gk-settings-switch" role="switch" aria-label={tx("审阅提醒")}
         aria-checked={enabled} onClick={() => onChange(!enabled)}><span /></button>
     </SettingsRow>
+    <SettingsRow label={tx("提示音")} description={tx("收到新的审阅提醒时播放所选铃声。")}>
+      <button type="button" className="gk-settings-switch" role="switch" aria-label={tx("提示音")}
+        aria-checked={soundEnabled} onClick={() => onSoundChange(!soundEnabled)}><span /></button>
+    </SettingsRow>
+    <SettingsRow label={tx("铃声")} description={previewError && <span role="alert">{previewError}</span>}>
+      <div className="gk-review-tone">
+        <select className="gk-settings-input" aria-label={tx("铃声")} value={tone} onChange={event => {
+          const selected = REVIEW_TONES.find(option => option.id === event.currentTarget.value);
+          if (selected) {
+            setPreviewError(null);
+            onToneChange(selected.id);
+          }
+        }}>
+          {REVIEW_TONES.map(option => <option key={option.id} value={option.id}>{tx(option.label)}</option>)}
+        </select>
+        <button type="button" className="gk-settings-secondary" disabled={audioBusy} onClick={() => void previewTone()}>{tx("试听")}</button>
+      </div>
+    </SettingsRow>
     <SettingsRow label={tx("系统通知")} description={<>
-      <span>{tx("GitKit 在后台运行时使用系统通知。")}</span>
+      <span>{tx("在系统通知设置中开启 GitKit 的桌面横幅。")}</span>
       {result && <span className="block" role={result.error ? "alert" : "status"}>{result.message}</span>}
     </>}>
-      <button type="button" className="gk-settings-secondary" disabled={testing || !isTauri()} onClick={() => void testNotification()}>
+      <button type="button" className="gk-settings-secondary" disabled={audioBusy} onClick={() => void testNotification()}>
         {tx("发送测试通知")}
       </button>
     </SettingsRow>
@@ -4631,7 +4684,8 @@ function ProjectPrefsSettings({ identities }: { identities: Identity[] }) {
 
 function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
   paletteId, setPaletteId, themeMode, setThemeMode, language, setLanguage, dailyCheck, setDailyCheck,
-  onRunCheckNow, checkBusy, checkProgress, projectCount, mrNotifications, onMrNotifications, lanesProject, initialSection = "identity", onClose }: {
+  onRunCheckNow, checkBusy, checkProgress, projectCount, mrNotifications, onMrNotifications, reviewSound, onReviewSound,
+  reviewTone, onReviewTone, lanesProject, initialSection = "identity", onClose }: {
   identities: Identity[]; setIdentities: React.Dispatch<React.SetStateAction<Identity[]>>;
   defaultId: string; setDefaultId: (id: string) => void;
   paletteId: PaletteId; setPaletteId: (id: PaletteId) => void;
@@ -4640,6 +4694,8 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
   dailyCheck: DailyCheck; setDailyCheck: (c: DailyCheck) => void;
   onRunCheckNow: () => void; checkBusy: boolean; checkProgress: CheckProgress | null; projectCount: number;
   mrNotifications: boolean; onMrNotifications: (enabled: boolean) => void;
+  reviewSound: boolean; onReviewSound: (enabled: boolean) => void;
+  reviewTone: ReviewTone; onReviewTone: (tone: ReviewTone) => void;
   /** The open repository, for per-project lane settings (its trunk). */
   lanesProject?: LanesSettingsProject;
   initialSection?: "identity" | "github" | "gitlab" | "lanes";
@@ -4749,7 +4805,8 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
             {section === "notifications" && (
               <section className="gk-settings-page">
                 <SettingsHeader title={tx("提醒")} />
-                <MrNotificationSettings enabled={mrNotifications} onChange={onMrNotifications} />
+                <MrNotificationSettings enabled={mrNotifications} onChange={onMrNotifications}
+                  soundEnabled={reviewSound} onSoundChange={onReviewSound} tone={reviewTone} onToneChange={onReviewTone} />
               </section>
             )}
             {section === "github" && <GithubAccountsSettings />}
@@ -6400,20 +6457,23 @@ export default function App() {
       .catch(error => toast.error(String(error)));
   }, [glabInstance]);
   const [mrNotifications, setMrNotifications] = useState(loadMrNotifications);
+  const [reviewSound, setReviewSound] = useState(() => loadMrNotifications(REVIEW_SOUND_KEY));
+  const [reviewTone, setReviewTone] = useState(loadReviewTone);
   const mrNotificationsRef = useRef(mrNotifications);
   mrNotificationsRef.current = mrNotifications;
-  const changeMrNotifications = (enabled: boolean) => {
+  const saveReviewPreference = <T extends string | boolean,>(key: string, value: T, apply: (value: T) => void) => {
     try {
-      localStorage.setItem(MR_NOTIFICATIONS_KEY, enabled ? "on" : "off");
-      setMrNotifications(enabled);
+      localStorage.setItem(key, typeof value === "boolean" ? (value ? "on" : "off") : value);
+      apply(value);
     } catch {
       toast.error(tx("无法保存通知设置，请重试"));
     }
   };
   useEffect(() => {
     if (!isTauri()) return;
-    void invoke("mr_set_notifications", { enabled: mrNotifications }).catch(error => toast.error(String(error)));
-  }, [mrNotifications]);
+    void invoke("mr_set_notifications", { enabled: mrNotifications, sound: reviewSound ? reviewTone : null })
+      .catch(error => toast.error(String(error)));
+  }, [mrNotifications, reviewSound, reviewTone]);
   const mr = useMergeRequests({url: glabInstance, credentialRevision, language});
   const [githubSelected, setGithubSelected] = useState(false);
   const openGithubInbox = useRef(() => {});
@@ -7143,11 +7203,39 @@ export default function App() {
   const latestConnection = useRef(prConnection);
   latestConnection.current = prConnection;
   const stillHere = () => currentPRContext.current === prContext && latestConnection.current === prConnection;
+  const reviewRefreshes = useRef(new Map<string, { queued: boolean; promise: Promise<void> }>());
+  const refreshReviewRemote = useCallback((repoPath: string, remote: Remote, ghAccount: GhAccount | null) => {
+    const key = JSON.stringify([repoPath, remote.name, remote.url]);
+    const previous = reviewRefreshes.current.get(key);
+    if (previous?.queued) return previous.promise;
+
+    // A new request can finish while Git is fetching. Queue one more read so
+    // the later change is observed, and batch signals that arrive before it starts.
+    const ready = previous?.promise.catch(() => {}) ?? Promise.resolve();
+    const refresh = { queued: true, promise: ready.then(async () => {
+      refresh.queued = false;
+      await invoke("git_refresh_remote_branches", {
+        path: repoPath, remote: remote.name, expectedUrl: remote.url, ghAccount,
+      });
+      realCache.current.delete(repoPath);
+      if (activePathRef.current === repoPath) setReloadTick(n => n + 1);
+    }).finally(() => {
+      if (reviewRefreshes.current.get(key) === refresh) reviewRefreshes.current.delete(key);
+    }) };
+    reviewRefreshes.current.set(key, refresh);
+    return refresh.promise;
+  }, []);
   const currentRequest = useBranchRequest(prConnection, hasHead ? currentBranch : "");
   const laneRequestBranches = useMemo(() =>
     lanesBranches.filter((b) => !b.isRemote).map((b) => ({ name: b.name, head: b.head })), [lanesBranches]);
   const { requests: laneRequests, refresh: refreshLaneRequest } = useLaneRequests(hasHead ? prConnection : null, laneRequestBranches,
-    mr.snapshot?.items, mr.snapshot?.instanceUrl ?? (glabInstance || "https://gitlab.com"));
+    mr.snapshot?.items, mr.snapshot?.instanceUrl ?? (glabInstance || "https://gitlab.com"), (connection, request) => {
+      if (!path || !prRemote || activePathRef.current !== path || latestConnection.current !== connection) return;
+      if (request.source === currentBranch) currentRequest.refresh();
+      void refreshReviewRemote(path, prRemote, connection.ghAccount ?? null).catch(error => {
+        if (activePathRef.current === path) toast.warning(tx("远端分支刷新失败"), { description: String(error) });
+      });
+    });
   const requestSettingsSection = useMemo(() => prConnection?.provider
     ?? (requestRepository(prUrl, "https://github.com") || (prUrl && githubCandidates(prUrl).length) ? "github" : "gitlab"),
     [prConnection, prUrl, credentialRevision]);
@@ -7373,31 +7461,36 @@ export default function App() {
               </div>
   ) : null;
 
-  const refreshedMerges = useMemo(() => new Set<number>(), [mr.key, path, prUrl]);
+  const confirmedReviews = useMemo(() => new Map<number, { summary: MrSummary; refreshed: Set<string> }>(), [mr.key]);
   const syncReviewedMerge = useCallback((summary: MrSummary) => {
-    if (!path || summary.state !== "merged" || refreshedMerges.has(summary.id)) return;
-    const instance = glabInstance;
-    const remote = remotes.find(r => requestRepository(r.url, instance) === summary.projectPathWithNamespace);
-    if (!remote) return;
-    refreshedMerges.add(summary.id);
-    if (remote.url === prUrl) refreshLaneRequest(summary.sourceBranch, summary.id);
-    // Fetch failure must not turn a confirmed merge into a failed submission.
-    void invoke("git_refresh_remote_branches", {
-      path, remote: remote.name, expectedUrl: remote.url, ghAccount: null,
-    }).then(() => {
-      realCache.current.delete(path);
-      if (activePathRef.current === path) setReloadTick(n => n + 1);
-    }).catch(error => {
-      refreshedMerges.delete(summary.id);
-      if (activePathRef.current === path) toast.warning(tx("合并已完成，分支列表刷新失败"), { description: String(error) });
-    });
-  }, [path, prUrl, remotes, glabInstance, refreshedMerges, refreshLaneRequest]);
+    if (summary.state !== "merged") return;
+    const review = confirmedReviews.get(summary.id) ?? { summary, refreshed: new Set<string>() };
+    confirmedReviews.set(summary.id, review);
+    for (const { path: repoPath } of projects) {
+      const repoRemotes = repoPath === path ? remotes : realCache.current.get(repoPath)?.remotes;
+      const remote = repoRemotes?.find(r => requestRepository(r.url, glabInstance) === summary.projectPathWithNamespace);
+      if (!remote) continue;
+      const key = JSON.stringify([repoPath, remote.name, remote.url, summary.id]);
+      if (review.refreshed.has(key)) continue;
+      review.refreshed.add(key);
+      if (repoPath === path && remote.url === prUrl) refreshLaneRequest(summary.sourceBranch, summary.id);
+      // A refs refresh has its own result. The merge is already confirmed.
+      void refreshReviewRemote(repoPath, remote, null).catch(error => {
+        review.refreshed.delete(key);
+        if (activePathRef.current === repoPath) toast.warning(tx("合并已完成，分支列表刷新失败"), { description: String(error) });
+      });
+    }
+  }, [path, projects, prUrl, remotes, glabInstance, confirmedReviews, refreshLaneRequest, refreshReviewRemote]);
 
-  // A pending submission can be confirmed later by the detail subscription.
+  // The detail can confirm a pending submission. Keep that confirmation until
+  // a matching project has loaded its remotes, even if the drawer closes first.
   const reviewedSummary = mr.latest?.summary ?? mr.detail?.summary;
   useEffect(() => {
-    if (reviewedSummary) syncReviewedMerge(reviewedSummary);
-  }, [reviewedSummary, syncReviewedMerge]);
+    if (reviewedSummary?.state === "merged") syncReviewedMerge(reviewedSummary);
+    for (const { summary } of confirmedReviews.values()) {
+      if (reviewedSummary?.state !== "merged" || summary.id !== reviewedSummary.id) syncReviewedMerge(summary);
+    }
+  }, [reviewedSummary, syncReviewedMerge, confirmedReviews]);
 
   const mergeReviewedRequest: typeof mr.merge = async options => {
     try {
@@ -7648,7 +7741,7 @@ export default function App() {
             onDropRequest={remotes.length > 0 && hasHead ? (source, target) => { void requestCreatePR(false, source, target); } : undefined}
             createRequestLabel={tf("创建{0}", term)}
             drawer={mr.selectedId !== null ? <LanesRequestDrawer onClose={mr.backWorkspace}>{mrDetail}</LanesRequestDrawer> : detailPanel} />
-          <MergeRequestPopover theme={theme} snapshot={mr.snapshot} open={mr.listOpen} repository={requestRepository(prRemote?.url ?? "", glabInstance)}
+          <MergeRequestPopover theme={theme} snapshot={mr.snapshot} open={mr.listOpen}
             githubAccounts={githubAccounts} githubSelected={githubAccounts.length > 0 && (githubSelected || !mr.enabled)}
             onProvider={setGithubSelected} onOpenGithub={(account, item) => {
               const target = account.url + "/" + item.repository.split("/").map(encodeURIComponent).join("/") + "/pull/" + item.number;
@@ -7692,7 +7785,9 @@ export default function App() {
             themeMode={themeMode} setThemeMode={setThemeMode}
             language={language} setLanguage={changeLanguage}
             dailyCheck={dailyCheck} setDailyCheck={setDailyCheck}
-            mrNotifications={mrNotifications} onMrNotifications={changeMrNotifications}
+            mrNotifications={mrNotifications} onMrNotifications={enabled => saveReviewPreference(MR_NOTIFICATIONS_KEY, enabled, setMrNotifications)}
+            reviewSound={reviewSound} onReviewSound={enabled => saveReviewPreference(REVIEW_SOUND_KEY, enabled, setReviewSound)}
+            reviewTone={reviewTone} onReviewTone={tone => saveReviewPreference(REVIEW_TONE_KEY, tone, setReviewTone)}
             onRunCheckNow={() => void runUpdateCheck()}
             checkBusy={checkBusy} checkProgress={checkProgress} projectCount={projects.length}
             lanesProject={path ? { path, name: activeProject?.name ?? path.split("/").pop() ?? path,

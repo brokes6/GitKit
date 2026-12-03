@@ -214,6 +214,7 @@ async fn monitor(
                         },
                     );
                     if delivered {
+                        crate::merge_requests::play_review_sound(&app);
                         previous = Some(snapshot);
                     }
                 } else {

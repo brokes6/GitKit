@@ -1446,6 +1446,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "notify",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "reqwest",
@@ -1460,6 +1461,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

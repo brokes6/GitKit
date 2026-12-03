@@ -1,6 +1,7 @@
 //! One native MR inbox scheduler. It never fetches or changes the local repository.
 pub mod api;
 
+use crate::review_sound::ReviewSound;
 use api::{ActionResult, ApiError, Detail, DiffCommentResult, DiffVersion, Discussion, MergeResult, Summary, User};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -166,6 +167,7 @@ struct Inner {
     probe_failures: u32,
     probe_retry_after: i64,
     notifications_enabled: bool,
+    notification_sound: Option<ReviewSound>,
     notice_seq: u64,
     pending_notices: HashMap<u64, ReviewNotice>,
 }
@@ -355,6 +357,23 @@ pub(crate) fn system_notification(app: &tauri::AppHandle, title: &str, body: &st
         .map_err(|e| error("notification", &format!("系统通知发送失败：{e}")))
 }
 
+pub(crate) fn play_review_sound(app: &tauri::AppHandle) {
+    let state = app.state::<MrState>();
+    let sound = {
+        let inner = state.0.lock();
+        if !inner.notifications_enabled {
+            return;
+        }
+        inner.notification_sound
+    };
+    if let Some(sound) = sound {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = sound.play(&app).await;
+        });
+    }
+}
+
 /// Deliver an already-reconciled notice. The baseline has advanced before
 /// this point, so a disabled switch simply drops it. A focused window gets an
 /// in-app event that must be acknowledged; otherwise the system notifies.
@@ -378,6 +397,7 @@ fn notify_review(app: &tauri::AppHandle, service: &Arc<Service>, mut notice: Rev
             inner.pending_notices.insert(notice.notice_id, notice.clone());
         }
     }
+    play_review_sound(app);
     if focused && app.emit_to("main", REVIEW_EVENT, &notice).is_ok() {
         let app = app.clone();
         let service = service.clone();
@@ -1055,6 +1075,7 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             probe_retry_after: 0,
             // The renderer applies its persisted preference before alerts may be sent.
             notifications_enabled: false,
+            notification_sound: None,
             notice_seq: 0,
             pending_notices: HashMap::new(),
         }),
@@ -1708,9 +1729,10 @@ pub fn mr_visibility(
 /// baseline: complete reads keep advancing it so re-enabling does not replay
 /// assignments that arrived while notifications were off.
 #[tauri::command]
-pub fn mr_set_notifications(state: tauri::State<'_, MrState>, enabled: bool) -> bool {
+pub fn mr_set_notifications(state: tauri::State<'_, MrState>, enabled: bool, sound: Option<ReviewSound>) -> bool {
     let mut inner = state.0.lock();
     inner.notifications_enabled = enabled;
+    inner.notification_sound = sound;
     if !enabled {
         inner.pending_notices.clear();
     }
@@ -1720,13 +1742,23 @@ pub fn mr_set_notifications(state: tauri::State<'_, MrState>, enabled: bool) -> 
 /// Send a system notification directly so users can verify OS permission and
 /// delivery; it bypasses the switch and never touches any account baseline.
 #[tauri::command]
-pub fn mr_test_notification(app: tauri::AppHandle, english: bool) -> Result<(), ApiError> {
+pub async fn mr_test_notification(app: tauri::AppHandle, english: bool, sound: Option<ReviewSound>) -> Result<(), ApiError> {
     let (title, body) = if english {
         ("GitKit notifications are working", "This is a test notification from GitKit.")
     } else {
         ("GitKit 通知已可用", "这是一条来自 GitKit 的测试通知。")
     };
-    system_notification(&app, title, body)
+    let sent = system_notification(&app, title, body);
+    let played = match sound {
+        Some(sound) => sound.play(&app).await.map_err(|message| error("notification", &message)),
+        None => Ok(()),
+    };
+    sent.and(played)
+}
+
+#[tauri::command]
+pub async fn mr_preview_notification_sound(app: tauri::AppHandle, sound: ReviewSound) -> Result<(), ApiError> {
+    sound.play(&app).await.map_err(|message| error("notification", &message))
 }
 
 /// Confirm the frontend displayed an in-app `gitlab-review-requested` notice.
@@ -2718,6 +2750,7 @@ mod tests {
             probe_failures: 0,
             probe_retry_after: 0,
             notifications_enabled: true,
+            notification_sound: None,
             notice_seq: 0,
             pending_notices: HashMap::new(),
         }
