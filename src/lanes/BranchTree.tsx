@@ -71,6 +71,8 @@ export function BranchTree({ model, laneIndex, highlight = [], current, onPick, 
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const filter = query.trim().toLowerCase();
+  const trunkIndex = laneIndex(model.trunk);
+  const showTrunk = !!model.trunkBranch && model.trunk.toLowerCase().includes(filter);
   const visible: VisibleRow[] = filter
     ? rows.filter(row => row.name.toLowerCase().includes(filter))
     : grouped.flatMap<VisibleRow>(row => {
@@ -95,13 +97,16 @@ export function BranchTree({ model, laneIndex, highlight = [], current, onPick, 
   };
   return <div className="lk-tree" role="group" aria-label={title}>
     <div className="lk-tree-title">{title}</div>
-    <div className="lk-tree-row lk-tree-trunk" aria-disabled="true">
-      <GitBranch size={13} aria-hidden="true" /><span>{model.trunk}</span>{trunkInfo}
-      {current === model.trunk && <span className="lk-tag lk-tag-current">{tx("当前")}</span>}<em>{tx("主干")}</em>
-    </div>
     {rows.length > BRANCH_PAGE_SIZE && <input className="lk-input" type="search" value={query}
-      aria-label={tx("搜索分支")} placeholder={tf("搜索 {0} 条分支", rows.length)}
+      aria-label={tx("搜索分支")} placeholder={tf("搜索 {0} 条分支", rows.length + Number(!!model.trunkBranch))}
       onChange={e => { setQuery(e.target.value); setLimit(BRANCH_PAGE_SIZE); }} />}
+    {showTrunk && <button type="button" className="lk-tree-row lk-tree-trunk" title={model.trunk}
+      data-active={highlight.includes(model.trunk) || undefined} onClick={() => onPick(model.trunk)}>
+      <GitBranch size={13} aria-hidden="true" /><span className="lk-tree-name">{model.trunk}</span>
+      {current === model.trunk && <span className="lk-tag lk-tag-current">{tx("当前")}</span>}
+      {trunkInfo}<em>{tx("主干")}</em>
+      {trunkIndex >= 0 && <span className="lk-tree-slot" title={tf("显示在第 {0} 个区域", trunkIndex + 1)}>{trunkIndex + 1}</span>}
+    </button>}
     <div className="lk-tree-scroll">
       {visible.slice(0, limit).map((row, index) => {
         if (!("prefix" in row)) return row.folderPrefix ? null : renderBranch(row);
@@ -113,7 +118,8 @@ export function BranchTree({ model, laneIndex, highlight = [], current, onPick, 
       })}
       {visible.length > limit && <button type="button" className="lk-menu-row"
         onClick={() => setLimit(n => n + BRANCH_PAGE_SIZE)}>{tx("显示更多分支")}</button>}
-      {!visible.length && <div className="lk-tree-none">{rows.length ? tx("没有匹配的分支") : tx("还没有其他本地分支")}</div>}
+      {!visible.length && (!showTrunk || !filter) &&
+        <div className="lk-tree-none">{filter ? tx("没有匹配的分支") : tx("还没有其他本地分支")}</div>}
     </div>
   </div>;
 }

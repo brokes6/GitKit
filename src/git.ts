@@ -722,8 +722,8 @@ export interface StashEntry { hash: string; index: number; message: string; bran
 export async function stashList(path: string): Promise<StashEntry[]> {
   return await invoke("git_stash_list", { path });
 }
-export async function stashApply(path: string, index: number, expected: string): Promise<void> {
-  await invoke("git_stash_apply", { path, index, expected });
+export function stashApply(path: string, index: number, expected: string): Promise<{ conflicts: string[] }> {
+  return invoke("git_stash_apply", { path, index, expected });
 }
 export async function stashDrop(path: string, index: number, expected: string): Promise<void> {
   await invoke("git_stash_drop", { path, index, expected });

@@ -6,6 +6,7 @@
   "{0} 个 GitHub PR 待处理 · {1}": "{0} GitHub PRs need attention · {1}",
   "GitHub PR 提醒暂不可用": "GitHub PR alerts unavailable",
   "储藏列表已变化，请刷新后重新选择": "The stash list changed. Refresh and select the entry again.",
+  "工作区仍有未解决的冲突，请先处理后再应用储藏": "Resolve the existing working-tree conflicts before applying the stash.",
   "请安装 Git LFS 后重新推送：{0}": "Install Git LFS and push again: {0}",
   "请检查 gh 登录状态和网络连接": "Check your gh sign-in and network connection.",
   "请升级 GitHub CLI 后重试": "Update GitHub CLI and try again.",

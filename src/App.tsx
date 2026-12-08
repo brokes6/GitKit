@@ -29,7 +29,7 @@ import {
 import {
   loadProjectStatusSummary, readPushInfo, invoke, pickRepoFolder, openRepo, initRepo, loadBranches, loadRemotes, loadHistory,
   loadWorkingStatus, ignoreUntracked, stageFiles, unstageFiles, loadCommitFiles, commitFileDiff, workingFileDiff, filePreview,
-  attributeBranches, hasChanges, checkoutBranch, stashPush, stashApply, stashDrop, stashFiles, stashFileDiff, cherryPick, cherryPickPreflight,
+  attributeBranches, hasChanges, checkoutBranch, stashPush, stashList, stashApply, stashDrop, stashFiles, stashFileDiff, cherryPick, cherryPickPreflight,
   createBranch, undoBranchCreation, type BranchCreation, deleteBranch, renameBranch, removeWorktree, checkoutSync, commit as gitCommit, undoCommitPreview, undoLastCommit, fetchAll, pull, push, forcePushTarget, forcePushPreview, forcePush,
   createPullRequest, lookupBranchRequest, openPlatformRequest, type PlatformRequest, BranchInUseError, branchColor, createBranchColors, checkForUpdate, getAppVersion, discardFile, discardAll,
   checkDeps, mergePreview, loadTags, createTag, pushTag, githubCreateRepo, gitlabCreateRepo, gitRemoteAdd,
@@ -53,6 +53,7 @@ import { updateBackground, useBackgroundSettings } from "./lanes/backgroundSetti
 import { WorkspaceBackground } from "./lanes/PixelField";
 import { LanesSettings } from "./lanes/LanesSettings";
 import type { LanesSettingsProject } from "./lanes/LanesSettings";
+import { relTime } from "./lanes/util";
 import "./lanes/drawer.css";
 import { DialogPresence, useDialogPresence } from "./DialogPresence";
 import { Skeleton, CodeSkeleton } from "./Skeleton";
@@ -1194,9 +1195,9 @@ function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpan
     renamed:  { label: "R", color: "#60a5fa" },
   })[s];
   return (
-    <div className="flex flex-1 overflow-hidden" aria-busy={loading || undefined}>
+    <div className="lk-drawer-file-diff flex flex-1 overflow-hidden" aria-busy={loading || undefined}>
       {/* File list */}
-      <div className="w-[225px] flex-shrink-0 overflow-y-auto"
+      <div className="lk-drawer-files w-[225px] flex-shrink-0 overflow-y-auto"
         style={{ borderRight: `0.5px solid ${t.border}` }}>
         <div className="py-2">
           {loading ? <div role="status" aria-label={tx("正在读取差异…")}>
@@ -1705,66 +1706,111 @@ function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, onExpand
   </div>;
 }
 
-// Stash-detail pane: a stash-specific header (label / message / date + apply &
-// drop actions) over the shared file+diff body.
-function StashDetail({ stash, files, selectedFile, onFileSelect, onExpand, onApply, onDrop, repoPath, filesLoading = false }: {
+function stashTitle(stash: Stash) {
+  const title = stash.message.trim();
+  return !title || title === "GitKit stash" ? tx("工作区改动") : title;
+}
+
+type WorkspaceTab = "changes" | "stashes";
+
+function WorkspaceDrawerTabs({ tab, count, onChange }: {
+  tab: WorkspaceTab; count?: number; onChange: (tab: WorkspaceTab) => void;
+}) {
+  return <div className="lk-workspace-tabs" role="tablist" aria-label={tx("工作区")} onKeyDown={(event) => {
+    const key = event.key;
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
+    event.preventDefault();
+    const next = key === "Home" ? "changes" : key === "End" || tab === "changes" ? "stashes" : "changes";
+    onChange(next);
+    event.currentTarget.querySelector<HTMLButtonElement>(`#lk-workspace-tab-${next}`)?.focus();
+  }}>
+    {(["changes", "stashes"] as const).map((key) => <button key={key} type="button" role="tab"
+      id={`lk-workspace-tab-${key}`} aria-controls="lk-workspace-tab-panel"
+      aria-selected={tab === key} tabIndex={tab === key ? 0 : -1} onClick={() => onChange(key)}>
+      {key === "changes" ? tx("改动") : tx("储藏")}
+      {key === "stashes" && count !== undefined && <span className="lk-workspace-tab-count">{count}</span>}
+    </button>)}
+  </div>;
+}
+
+function StashList({ entries, selected, onSelect }: {
+  entries: Stash[]; selected: Stash | null; onSelect: (entry: Stash) => void;
+}) {
+  return <aside className="lk-stash-list" aria-label={tx("储藏列表")}>
+    {entries.map((entry) => {
+      const title = stashTitle(entry);
+      const active = selected?.hash === entry.hash && selected.index === entry.index;
+      return <button type="button" className="lk-stash-row" key={`${entry.hash}:${entry.index}`}
+        aria-pressed={active} onClick={() => onSelect(entry)}>
+        <Layers size={15} aria-hidden="true" />
+        <span className="lk-stash-row-text">
+          <strong className="truncate" title={title}>{title}</strong>
+          <span className="lk-stash-row-meta">
+            <span className="truncate" title={entry.branch}>{entry.branch || tx("来源分支未知")}</span>
+            {entry.date && <time dateTime={entry.date} title={entry.date}>{relTime(entry.date)}</time>}
+          </span>
+        </span>
+      </button>;
+    })}
+  </aside>;
+}
+
+function StashDetail({ stash, files, selectedFile, onFileSelect, onExpand, onApply, onDrop, onRetry, repoPath,
+  branch, canApply, canDrop, stale, filesLoading, filesError }: {
   stash: Stash; files: CommitFile[]; selectedFile: CommitFile | null;
-  onFileSelect: (f: CommitFile | null) => void; onApply: () => void; onDrop: () => void;
+  onFileSelect: (f: CommitFile | null) => void; onApply: () => void; onDrop: () => void; onRetry: () => void;
   onExpand?: (trigger: HTMLButtonElement) => void;
-  repoPath: string;
-  filesLoading?: boolean;
+  repoPath: string; branch: string; canApply: boolean; canDrop: boolean; stale: boolean;
+  filesLoading: boolean; filesError?: string;
 }) {
   const t = useTheme();
   const adds = files.reduce((s, f) => s + f.additions, 0);
   const dels = files.reduce((s, f) => s + f.deletions, 0);
   const sourceBranch = stash.branch.trim();
-  const stashMessage = stash.message.trim();
-  const displayMessage = !stashMessage || stashMessage === "GitKit stash" ? tx("工作区改动") : stashMessage;
+  const title = stashTitle(stash);
   return (
-    <div className="flex-1 flex flex-col overflow-hidden" style={{ background: t.bgPanel }}>
-      <div className="flex-shrink-0 p-5" style={{ borderBottom: `0.5px solid ${t.border}` }}>
+    <div className="lk-stash-detail flex-1 min-w-0 flex flex-col overflow-hidden" style={{ background: t.bgPanel }}>
+      <div className="lk-stash-header flex-shrink-0">
         <div className="flex items-start gap-3 mb-3">
           <div className="flex items-center justify-center rounded-full flex-shrink-0"
             style={{ width: 40, height: 40, background: t.accentBg }}>
             <Layers size={18} style={{ color: t.accent }} />
           </div>
           <div className="flex-1 min-w-0">
-            <div className="text-sm font-semibold font-mono truncate" style={{ color: t.text }}
-              title={sourceBranch || tx("储藏的更改")}>{sourceBranch || tx("储藏的更改")}</div>
-            {stash.date && <div className="text-xs mt-0.5" style={{ color: t.textMuted }}>{stash.date}</div>}
+            <div className="text-sm font-semibold truncate" style={{ color: t.text }} title={title}>{title}</div>
+            <div className="text-xs mt-0.5 truncate" style={{ color: t.textMuted }}>{sourceBranch || tx("来源分支未知")}</div>
           </div>
         </div>
-        <div className="text-sm font-semibold leading-snug mb-3" style={{ color: t.text }}>{displayMessage}</div>
-        <div className="flex items-center gap-3">
-          <button onClick={onApply}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 transition-colors duration-100 cursor-pointer"
-            style={{ background: t.inputBg, color: t.textMuted, borderRadius: R - 2, border: `0.5px solid ${t.inputBorder}` }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = t.accentBg; e.currentTarget.style.color = t.accent; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = t.inputBg; e.currentTarget.style.color = t.textMuted; }}
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={onApply} disabled={!canApply}
+            className="lk-stash-apply lk-button lk-button-solid flex min-w-0 items-center gap-1.5"
             title={tx("应用到工作区(保留此储藏)")}>
-            <RotateCcw size={11} /> <span className="text-[11px] font-medium">{tx("应用")}</span>
+            <RotateCcw size={13} className="shrink-0" aria-hidden="true" />
+            <span className="truncate" title={branch || undefined}>{branch ? tf("恢复到 {0}", branch) : tx("恢复到工作区")}</span>
           </button>
-          <button onClick={onDrop}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 transition-colors duration-100 cursor-pointer"
-            style={{ background: t.inputBg, color: t.textMuted, borderRadius: R - 2, border: `0.5px solid ${t.inputBorder}` }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = t.redBg; e.currentTarget.style.color = t.red; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = t.inputBg; e.currentTarget.style.color = t.textMuted; }}
+          <button type="button" onClick={onDrop} disabled={!canDrop} data-lk-destructive
+            className="lk-stash-delete flex items-center gap-1.5 px-2.5 py-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-default"
             title={tx("删除此储藏")}>
-            <Trash2 size={11} /> <span className="text-[11px] font-medium">{tx("删除")}</span>
+            <Trash2 size={13} aria-hidden="true" /> <span className="text-xs font-medium">{tx("删除")}</span>
           </button>
           <div className="flex items-center gap-3 ml-auto text-xs font-mono">
-            {filesLoading ? <Skeleton width={108} height={12} color={t.rowHover} /> : <>
+            {filesLoading ? <Skeleton width={108} height={12} color={t.rowHover} /> : !filesError && <>
               <span style={{ color: t.green + "aa" }}>+{adds}</span>
               <span style={{ color: t.red + "aa" }}>−{dels}</span>
-              <span style={{ color: t.textFaint }}>{files.length} {tx("个文件")}</span>
+              <span style={{ color: t.textFaint }}>{files.length === 1 ? tx("1 个文件") : `${files.length} ${tx("个文件")}`}</span>
             </>}
           </div>
         </div>
+        <p className="text-xs mt-2" style={{ color: t.textMuted }}>
+          {stale ? tx("储藏列表已变化，请重新选择。") : tx("恢复后保留此储藏。")}
+        </p>
       </div>
-      <FileDiffView files={files} selectedFile={selectedFile} onFileSelect={onFileSelect}
+      {filesError ? <div className="lk-stash-placeholder" role="alert">
+        <span>{tf("读取储藏失败：{0}", filesError)}</span>
+        <button type="button" className="gk-detail-icon" onClick={onRetry}>{tx("重试")}</button>
+      </div> : <FileDiffView files={files} selectedFile={selectedFile} onFileSelect={onFileSelect}
         onExpand={onExpand} repoPath={repoPath} sourceKey={stash.hash}
-        loading={filesLoading}
-        emptyHint={tx("此储藏没有已跟踪文件的改动")} />
+        loading={filesLoading} />}
     </div>
   );
 }
@@ -5148,7 +5194,8 @@ export default function App() {
   const [selectedFile, setSelectedFile]       = useState<CommitFile | null>(null);
   const [fileTrace, setFileTrace] = useState<{ anchor: string; file: string } | null>(null);
   const commitDiffRequestRef = useRef(0);
-  const [viewChanges, setViewChanges]         = useState(false);
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab | null>(null);
+  const viewChanges = workspaceTab === "changes";
   const [currentBranch, setCurrentBranch]     = useState(activeProject?.branch ?? "");
   const [selectedWorkingFile, setSelectedWorkingFile] = useState<WorkingFile | null>(null);
   const workingDiffRequestRef = useRef(0);
@@ -5157,8 +5204,14 @@ export default function App() {
   // Stash under inspection (with its loaded files) + the file whose diff is shown.
   const [selectedStash, setSelectedStash] = useState<(Stash & { files: CommitFile[] }) | null>(null);
   const [selectedStashFile, setSelectedStashFile] = useState<CommitFile | null>(null);
-  const [stashFilesReading, setStashFilesReading] = useState<{ path: string; index: number } | null>(null);
+  const [stashFilesRead, setStashFilesRead] = useState<{ path: string; hash: string; error?: string } | null>(null);
   const stashDiffRequestRef = useRef(0);
+  const [stashListRead, setStashListRead] = useState<{ path: string; entries?: Stash[]; error?: string } | null>(null);
+  const [stashListRetry, setStashListRetry] = useState(0);
+  const openStashListRef = useRef<() => void>(() => {});
+  const openOperationChangesRef = useRef<() => void>(() => {});
+
+  useLayoutEffect(() => () => { stashDiffRequestRef.current++; }, [activeProject?.path]);
 
   useEffect(() => {
     const focusSearch = (e: KeyboardEvent) => {
@@ -5238,7 +5291,7 @@ export default function App() {
     setDiffExpanded(false); setFileTrace(null);
     requestAnimationFrame(() => detailPanelRef.current?.querySelector<HTMLButtonElement>("[data-gk-file-trace]")?.focus());
   };
-  useEffect(() => { setFileTrace(null); setDiffExpanded(false); }, [activeProject?.path, selectedCommit?.fullHash, viewChanges, selectedStash?.index]);
+  useEffect(() => { setFileTrace(null); setDiffExpanded(false); }, [activeProject?.path, selectedCommit?.fullHash, workspaceTab, selectedStash?.hash]);
   const openExpandedDiff = (trigger: HTMLButtonElement) => {
     diffExpandTriggerRef.current = trigger;
     setDiffExpanded(true);
@@ -5377,8 +5430,8 @@ export default function App() {
       if ((e.target as Element | null)?.closest?.(".gk-project-sidebar, .gk-toolbar-shell, .gk-status-bar")) return;
       if ((e.target as Element | null)?.closest?.(".gk-context-menu, [role='menu'], [role='dialog'], .gk-branch-options")) return;
       if ((e.target as Element | null)?.closest?.("[data-commit-hash], .gk-topology-legend")) return;
-      // Lanes: the working area and the dock's 工作区 toggle drive the drawer themselves.
-      if ((e.target as Element | null)?.closest?.(".lk-working, .lk-seg-changes-toggle")) return;
+      // The working area, its toggle and stash shortcuts can change the drawer themselves.
+      if ((e.target as Element | null)?.closest?.(".lk-working, .lk-seg-changes-toggle, .lk-dock-tools .lk-seg-wrap, [data-sonner-toast]")) return;
       e.preventDefault();
       e.stopPropagation();
       closeDetail();
@@ -5389,7 +5442,7 @@ export default function App() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onMouseDown, true);
     };
-  }, [detailOpen, settingsOpen, diffExpanded, fileTrace, selectedCommit?.fullHash, selectedStash?.index, viewChanges]);
+  }, [detailOpen, settingsOpen, diffExpanded, fileTrace, selectedCommit?.fullHash, selectedStash?.hash, workspaceTab]);
 
   // Data belongs to the active project only when its path matches. On a tab
   // switch this flips false on the very first (urgent) render, so the target
@@ -5467,7 +5520,7 @@ export default function App() {
   };
 
   const openTimelineCommit = (commit: Commit) => {
-    setViewChanges(false);
+    setWorkspaceTab(null);
     selectCommit(commit);
     openDetail();
   };
@@ -5499,23 +5552,26 @@ export default function App() {
   // Open a stash's detail: load its files, then preselect the first with its diff.
   const openStash = async (s: Stash) => {
     if (!activeProject) return;
+    const repoPath = activeProject.path;
     const requestId = ++stashDiffRequestRef.current;
-    setViewChanges(false);
+    mr.backWorkspace();
+    setWorkspaceTab("stashes");
+    setDiffExpanded(false);
     setSelectedCommit(null); setSelectedFile(null);
     setSelectedStash({ ...s, files: [] });
     setSelectedStashFile(null);
-    setStashFilesReading({ path: activeProject.path, index: s.index });
+    setStashFilesRead({ path: repoPath, hash: s.hash });
     openDetail();
     try {
-      const files = await stashFiles(activeProject.path, s.hash);
+      const files = await stashFiles(repoPath, s.hash);
       if (requestId !== stashDiffRequestRef.current) return;
       setSelectedStash({ ...s, files });
-      setStashFilesReading(null);
+      setStashFilesRead(null);
       const first = firstReadableFile(files) ?? files[0] ?? null;
       if (first) {
         setSelectedStashFile(first);
         try {
-          const diff = await stashFileDiff(activeProject.path, s.hash, first.path);
+          const diff = await stashFileDiff(repoPath, s.hash, first.path);
           if (requestId === stashDiffRequestRef.current)
             setSelectedStashFile((current) => current?.path === first.path ? { ...current, diff } : current);
         } catch {
@@ -5524,8 +5580,7 @@ export default function App() {
         }
       }
     } catch (e) {
-      if (requestId === stashDiffRequestRef.current) setStashFilesReading(null);
-      toast.error(tf("读取储藏失败：{0}", e));
+      if (requestId === stashDiffRequestRef.current) setStashFilesRead({ path: repoPath, hash: s.hash, error: String(e) });
     }
   };
   const selectStashFile = async (file: CommitFile | null) => {
@@ -5577,6 +5632,21 @@ export default function App() {
   // We never re-fetch a cached repo on a plain switch; forced refreshes delete
   // the cache entry so they miss and re-fetch (and apply urgently, in place).
   const path = activeProject?.path;
+  const stashSnapshot = stashListRead?.path === path ? stashListRead : null;
+  const stashEntries = stashSnapshot?.entries;
+  const selectedStashListed = !!selectedStash && !!stashEntries?.some(({ index, hash }) =>
+    index === selectedStash.index && hash === selectedStash.hash);
+
+  useEffect(() => {
+    if (!path || !gitAvailable) return;
+    let cancelled = false;
+    stashList(path).then((entries) => {
+      if (!cancelled) setStashListRead({ path, entries });
+    }).catch((error: unknown) => {
+      if (!cancelled) setStashListRead({ path, error: String(error) });
+    });
+    return () => { cancelled = true; };
+  }, [path, gitAvailable, reloadTick, stashListRetry]);
 
   // Read paused operations from Git itself on switch, status change and resume.
   // Late responses never replace the selected repository's operation state.
@@ -5901,7 +5971,7 @@ export default function App() {
       setSelectedCommit(null); setSelectedFile(null); setSelectedWorkingFile(null);
       lastLoadedPath.current = path;
       pendingViewReset.current = false;
-      setViewChanges(false);
+      setWorkspaceTab(null);
       setSelectedStash(null); setSelectedStashFile(null);
       setDetailOpen(false); setDetailClosing(false);
     };
@@ -6072,37 +6142,77 @@ export default function App() {
     try {
       await stashWithSelectedIdentity(p, message);   // empty → backend default ("GitKit stash")
       realCache.current.delete(p);
-      setReloadTick((n) => n + 1);
+      if (activePathRef.current === p) {
+        setStashListRead(null);
+        setReloadTick((n) => n + 1);
+      }
       setStashDialogOpen(false);
-      toast.success(tx("已储藏当前更改"), { id: tid });
+      toast.success(tx("已储藏当前更改"), { id: tid, action: {
+        label: tx("查看储藏"),
+        onClick: () => { if (activePathRef.current === p) openStashListRef.current(); },
+      } });
     } catch (e) { toast.error(tf("储藏失败：{0}", e), { id: tid }); }
     finally { setStashBusy(false); }
   };
   const doStashApply = async ({ index, hash }: Stash) => {
     if (!canChangeBranchState()) return;
-    if (!activeProject || gitBusy || busyLabel) return;
+    if (!activeProject || !selectedStashListed || gitBusyRef.current || busyLabel || workingOperationRef.current) return;
     const p = activeProject.path;
-    const tid = toast.loading(tx("正在应用储藏…"));
+    const label = tx("正在应用储藏…");
+    workingOperationRef.current = true;
+    workingMutationEpoch.current.set(p, (workingMutationEpoch.current.get(p) ?? 0) + 1);
+    setBusyLabel(label);
+    const tid = toast.loading(label);
     try {
-      await stashApply(p, index, hash);
-      realCache.current.delete(p);
-      setReloadTick((n) => n + 1);
-      toast.success(tf("已应用 stash@{{0}}", index), { id: tid });
-    } catch (e) { toast.error(tf("应用储藏失败：{0}", e), { id: tid }); }
-  };
-  const doStashDrop = async ({ index, hash }: Stash) => {
-    if (!activeProject || gitBusy || busyLabel) return;
-    const p = activeProject.path;
-    try {
-      await stashDrop(p, index, hash);
-      // Indices shift after a drop; if the dropped stash was open, close its detail.
-      if (selectedStash?.index === index) {
-        setSelectedStash(null); setSelectedStashFile(null); closeDetail();
+      const { conflicts } = await stashApply(p, index, hash);
+      if (conflicts.length > 0) {
+        toast.warning(tf("恢复储藏时有 {0} 个文件发生冲突", conflicts.length), { id: tid,
+          description: tx("原储藏已保留，请在工作区处理冲突。"),
+          action: { label: tx("查看冲突"), onClick: () => {
+            if (activePathRef.current === p) openOperationChangesRef.current();
+          } },
+        });
+      } else {
+        toast.success(tx("已恢复改动，原储藏已保留"), { id: tid });
       }
+    } catch (e) {
+      toast.error(tf("应用储藏失败：{0}", e), { id: tid });
+    } finally {
       realCache.current.delete(p);
-      setReloadTick((n) => n + 1);
-      toast.success(tf("已删除 stash@{{0}}", index));
-    } catch (e) { toast.error(tf("删除储藏失败：{0}", e)); }
+      workingMutationEpoch.current.set(p, (workingMutationEpoch.current.get(p) ?? 0) + 1);
+      if (activePathRef.current === p) setReloadTick((n) => n + 1);
+      scheduleWorkingStatusRef.current(p, true);
+      workingOperationRef.current = false;
+      setBusyLabel(null);
+    }
+  };
+  const requestStashDrop = (entry: Stash) => {
+    if (!activeProject || !selectedStashListed || gitBusy || busyLabel || confirmState) return;
+    const p = activeProject.path;
+    setConfirmState({
+      title: tx("删除储藏"),
+      message: tf("将删除储藏「{0}」。此操作不可撤销。", stashTitle(entry)),
+      confirmLabel: tx("删除"),
+      onConfirm: async () => {
+        if (activePathRef.current !== p || gitBusyRef.current) throw new Error(tx("仓库已切换或正在执行其他 Git 操作，请重新检查"));
+        try {
+          await stashDrop(p, entry.index, entry.hash);
+          realCache.current.delete(p);
+          if (activePathRef.current === p) {
+            stashDiffRequestRef.current++;
+            setSelectedStash(null);
+            setSelectedStashFile(null);
+            setStashFilesRead(null);
+            setStashListRead(null);
+            setReloadTick((n) => n + 1);
+          }
+          toast.success(tf("已删除 stash@{{0}}", entry.index));
+        } catch (e) {
+          if (activePathRef.current === p) setStashListRetry((n) => n + 1);
+          throw e;
+        }
+      },
+    });
   };
 
   // GitHub multi-account picker. When a remote matches 2+ configured accounts,
@@ -6185,7 +6295,7 @@ export default function App() {
         toast.success(tx("仓库已创建并推送"), { id: tid, description: repo.htmlUrl });
       } else {
         toast.success(tx("远程仓库已创建并连接；请先提交文件，再点击推送。"), { id: tid, description: repo.htmlUrl });
-        if (activePathRef.current === p) { setViewChanges(true); openDetail(); }
+        if (activePathRef.current === p) { setWorkspaceTab("changes"); openDetail(); }
       }
     } catch (e) {
       toast.error(tf("创建 / 推送失败：{0}", e), { id: tid });
@@ -6270,7 +6380,7 @@ export default function App() {
             setSelectedCommit(null);
             setSelectedFile(null);
             setSelectedWorkingFile(null);
-            setViewChanges(true);
+            setWorkspaceTab("changes");
             openDetail();
             setReloadTick((n) => n + 1);
             toast.success(tx("提交已撤回，改动已回到工作区"));
@@ -6330,7 +6440,7 @@ export default function App() {
     }
     if (kind === "push" && !hasHead) {
       toast(tx("当前分支还没有提交，请先在工作区提交文件，再点击推送。"));
-      setViewChanges(true); openDetail();
+      setWorkspaceTab("changes"); openDetail();
       return;
     }
     const originUrl = remotes.find((r) => r.name === "origin")?.url ?? remotes[0]?.url ?? "";
@@ -7041,11 +7151,13 @@ export default function App() {
   };
 
   const openOperationChanges = () => {
+    mr.backWorkspace();
     setSelectedStash(null); setSelectedStashFile(null); setSelectedCommit(null);
-    setViewChanges(true); openDetail();
+    setWorkspaceTab("changes"); openDetail();
     const conflict = activeWorking.find((file) => file.status === "conflicted");
     void selectWorkingFile(conflict ?? null);
   };
+  openOperationChangesRef.current = openOperationChanges;
   const mergeSources = [...new Set([
     ...branches.filter((branch) => !branch.current).map((branch) => branch.name),
     ...remotes.flatMap((remote) => remote.branches.map((branch) => `${remote.name}/${branch}`)),
@@ -7353,6 +7465,8 @@ export default function App() {
     }
   };
 
+  const stashFilesCurrent = stashFilesRead?.path === path && stashFilesRead?.hash === selectedStash?.hash ? stashFilesRead : null;
+  const stashActionsAvailable = selectedStashListed && !switching && !gitBusy && !busyLabel && !stashBusy && !confirmState;
   const detailPanel = (detailOpen || detailClosing) && dataReady ? (
               <div ref={detailPanelRef} className={`gk-detail-panel absolute top-0 bottom-0 right-0 flex flex-col overflow-hidden ${detailOpen ? "gk-panel-in" : "gk-panel-out"}`}
                 data-tracing={!!fileTrace}
@@ -7376,7 +7490,8 @@ export default function App() {
                     <button type="button" data-gk-exit-trace onClick={exitFileTrace} className="gk-detail-icon flex items-center gap-1.5 px-2 py-1 text-xs cursor-pointer" style={{ color: theme.textMuted, borderRadius: R - 3 }}>
                       <ChevronLeft size={14} />{tx("退出追溯")}
                     </button><span className="text-xs font-medium ml-2" style={{ color: theme.text }}>{tx("文件追溯")}</span>
-                  </> : selectedCommit && !viewChanges && !selectedStash ? <span className="text-xs px-2 py-1" style={{ color: theme.textMuted }}>{tx("提交详情")}</span> : <button {...press(closeDetail)}
+                  </> : workspaceTab ? <WorkspaceDrawerTabs tab={workspaceTab} count={stashEntries?.length} onChange={setWorkspaceTab} />
+                    : selectedCommit && !selectedStash ? <span className="text-xs px-2 py-1" style={{ color: theme.textMuted }}>{tx("提交详情")}</span> : <button {...press(closeDetail)}
                     className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium cursor-pointer"
                     style={{ color: theme.textMuted, borderRadius: R - 3 }}
                     onMouseEnter={(e) => { e.currentTarget.style.background = theme.inputBg; e.currentTarget.style.color = theme.text; }}
@@ -7384,15 +7499,16 @@ export default function App() {
                     <ChevronLeft size={14} /> {tx("返回")}
                   </button>}
                   <div className="flex-1" />
-                  <button {...press(closeDetail)} className="p-1.5 cursor-pointer" aria-label={tx("关闭提交详情")} title={tx("关闭")}
+                  <button {...press(closeDetail)} className="p-1.5 cursor-pointer" aria-label={workspaceTab ? tx("关闭工作区") : tx("关闭提交详情")} title={tx("关闭")}
                     style={{ color: theme.textMuted, borderRadius: R - 3 }}
                     onMouseEnter={(e) => (e.currentTarget.style.background = theme.inputBg)}
                     onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}>
                     <X size={14} />
                   </button>
                 </div>
-                <div key={viewChanges ? "changes" : selectedStash ? `stash-${selectedStash.hash}` : selectedCommit?.hash ?? "empty"}
-                  className="flex-1 flex overflow-hidden gk-detail-in">
+                <div key={workspaceTab ?? selectedCommit?.hash ?? "empty"} className="flex-1 flex overflow-hidden gk-detail-in"
+                  role={workspaceTab ? "tabpanel" : undefined} id={workspaceTab ? "lk-workspace-tab-panel" : undefined}
+                  aria-labelledby={workspaceTab ? `lk-workspace-tab-${workspaceTab}` : undefined}>
                   {viewChanges ? (
                     <>
                       <ChangesPanel key={path} files={activeWorking} selectedFile={selectedWorkingFile}
@@ -7420,14 +7536,33 @@ export default function App() {
                         </div>
                       )}
                     </>
-                  ) : selectedStash ? (
-                    <StashDetail stash={selectedStash} files={selectedStash.files}
-                      selectedFile={selectedStashFile} onFileSelect={selectStashFile}
-                      onExpand={openExpandedDiff}
-                      repoPath={isReal ? path ?? "" : ""}
-                      filesLoading={!!stashFilesReading && stashFilesReading.path === path && stashFilesReading.index === selectedStash.index}
-                      onApply={() => doStashApply(selectedStash)}
-                      onDrop={() => doStashDrop(selectedStash)} />
+                  ) : workspaceTab === "stashes" ? (
+                    stashSnapshot?.error ? <div className="lk-stash-placeholder" role="alert">
+                      <span>{tf("读取储藏失败：{0}", stashSnapshot.error)}</span>
+                      <button type="button" className="gk-detail-icon" onClick={() => {
+                        setStashListRead(null);
+                        setStashListRetry((n) => n + 1);
+                      }}>{tx("重试")}</button>
+                    </div> : !stashEntries ? <div className="lk-stash-placeholder" role="status" aria-busy="true">
+                      <Skeleton width={150} height={14} color={theme.rowHover} />
+                      <span>{tx("正在读取储藏…")}</span>
+                    </div> : stashEntries.length === 0 ? <div className="lk-stash-placeholder">
+                      <Layers size={23} aria-hidden="true" />
+                      <strong>{tx("暂无储藏")}</strong>
+                      <span>{tx("在更多操作中选择「储藏改动」保存工作区。")}</span>
+                    </div> : <>
+                      <StashList entries={stashEntries} selected={selectedStash} onSelect={(entry) => { void openStash(entry); }} />
+                      {selectedStash ? <StashDetail stash={selectedStash} files={selectedStash.files}
+                        selectedFile={selectedStashFile} onFileSelect={selectStashFile} onExpand={openExpandedDiff}
+                        repoPath={path ?? ""} branch={currentBranch} stale={!selectedStashListed}
+                        filesLoading={!!stashFilesCurrent && !stashFilesCurrent.error} filesError={stashFilesCurrent?.error}
+                        canApply={stashActionsAvailable && hasHead && operationKnown && !activeRepoOperation}
+                        canDrop={stashActionsAvailable} onRetry={() => { void openStash(selectedStash); }}
+                        onApply={() => { void doStashApply(selectedStash); }} onDrop={() => requestStashDrop(selectedStash)} />
+                        : <div className="lk-stash-placeholder"><Layers size={23} aria-hidden="true" />
+                          <span>{tx("选择一条储藏查看改动")}</span>
+                        </div>}
+                    </>
                   ) : selectedCommit ? (
                     <>
                     <div className="flex-1 min-w-0 min-h-0" style={{ display: fileTrace ? "none" : "flex" }} aria-hidden={!!fileTrace}>
@@ -7521,17 +7656,25 @@ export default function App() {
     realCache.current.delete(p);
     if (activePathRef.current === p) setReloadTick((n) => n + 1);
   };
-  const changesDrawerOpen = detailOpen && viewChanges && mr.selectedId === null;
-  // Toggle the changes drawer; with a file, keep it open and just select that file.
+  const changesDrawerOpen = detailOpen && workspaceTab !== null && mr.selectedId === null;
+  // Toggle the workspace drawer; a file selection always opens the changes tab.
   const openChangesPanel = (filePath?: string) => {
     if (!filePath && changesDrawerOpen) { closeDetail(); return; }
-    if (!changesDrawerOpen) {
-      mr.backWorkspace(); setViewChanges(true); setSelectedWorkingFile(null);
-      setSelectedStash(null); setSelectedStashFile(null); openDetail();
+    if (!changesDrawerOpen || !viewChanges) {
+      mr.backWorkspace(); setWorkspaceTab("changes"); setSelectedWorkingFile(null);
+      openDetail();
     }
     const file = filePath ? activeWorking.find((f) => f.path === filePath && !f.staged) ?? activeWorking.find((f) => f.path === filePath) : undefined;
     if (file) void selectWorkingFile(file);
   };
+  const openStashList = () => {
+    mr.backWorkspace();
+    setWorkspaceTab("stashes");
+    setSelectedCommit(null); setSelectedFile(null);
+    openDetail();
+    requestAnimationFrame(() => detailPanelRef.current?.querySelector<HTMLButtonElement>("#lk-workspace-tab-stashes")?.focus());
+  };
+  openStashListRef.current = openStashList;
   const openLaneCommit = (hash: string) => {
     const commit = commits.find((c) => c.fullHash === hash);
     if (commit) openTimelineCommit(commit);
@@ -7622,7 +7765,8 @@ export default function App() {
     { label: tx("搜索提交"), icon: <Search size={14} aria-hidden="true" />, onClick: () => setSearchOpen(true), disabled: !dataReady },
     "sep",
     { label: tx("合并"), icon: <GitMerge size={14} aria-hidden="true" />, onClick: () => openMergeDialog(), disabled: !canMutateBranches },
-    { label: tx("储藏"), icon: <Layers size={14} aria-hidden="true" />, onClick: requestStash, disabled: !canMutateBranches },
+    { label: tx("储藏改动…"), icon: <Layers size={14} aria-hidden="true" />, onClick: requestStash, disabled: !canMutateBranches },
+    { label: tx("查看储藏"), icon: <Eye size={14} aria-hidden="true" />, onClick: openStashList, disabled: !gitAvailable || switching },
     { label: tx("创建 Tag 并推送"), icon: <TagIcon size={14} aria-hidden="true" />, onClick: () => setTagDialogOpen(true),
       disabled: !(hasHead && dataReady && !switching) },
     { label: currentRequest.data?.requests.length === 1

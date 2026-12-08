@@ -2805,15 +2805,15 @@ pub struct StashEntry {
     index: usize,
     message: String,
     branch: String,
-    date: String, // relative, e.g. "2 hours ago"
+    date: String, // ISO 8601, formatted in the interface language
 }
 
 /// List stash entries, newest first (stash@{0} first).
 #[tauri::command]
 pub async fn git_stash_list(path: String) -> Result<Vec<StashEntry>, String> {
     run_blocking(move || {
-        // %gs = reflog subject ("On <branch>: <msg>"), %cr = relative date. \x1f field sep.
-        let out = run_git(&path, &["stash", "list", "--format=%H%x1f%gs%x1f%cr"])?;
+        // %gs = reflog subject ("On <branch>: <msg>"), %cI = ISO 8601 date.
+        let out = run_git(&path, &["stash", "list", "--format=%H%x1f%gs%x1f%cI"])?;
         let mut list = Vec::new();
         for (i, line) in out.lines().enumerate() {
             if line.trim().is_empty() {
@@ -2908,15 +2908,49 @@ fn verified_stash_ref(path: &str, index: usize, expected: &str) -> Result<String
     Ok(entry)
 }
 
+#[derive(Debug, Serialize)]
+pub struct StashApplyResult {
+    /// Paths left unmerged in the index by *this* apply (empty on a clean apply).
+    pub conflicts: Vec<String>,
+}
+
+/// Unique paths with unmerged index entries, read from the real index.
+fn unmerged_index_paths(path: &str) -> Result<Vec<String>, String> {
+    let out = run_git(path, &["ls-files", "--unmerged", "-z"])?;
+    let mut paths: Vec<String> = Vec::new();
+    for entry in out.split('\0').filter(|entry| !entry.is_empty()) {
+        // `<mode> <object> <stage>\t<path>`
+        let Some((_, file)) = entry.split_once('\t') else { continue };
+        if !paths.iter().any(|known| known == file) {
+            paths.push(file.to_string());
+        }
+    }
+    Ok(paths)
+}
+
+fn stash_apply_inner(path: &str, index: usize, expected: &str) -> Result<StashApplyResult, String> {
+    local_merge::ensure_no_operation(path)?;
+    verified_stash_ref(path, index, expected)?;
+    // A conflict that predates this apply must be resolved first; otherwise the
+    // unmerged paths read afterwards could not be attributed to this stash.
+    if !unmerged_index_paths(path)?.is_empty() {
+        return Err("工作区仍有未解决的冲突，请先处理后再应用储藏".into());
+    }
+    match run_git(path, &["stash", "apply", expected]) {
+        Ok(_) => Ok(StashApplyResult { conflicts: Vec::new() }),
+        Err(error) => {
+            let conflicts = unmerged_index_paths(path).unwrap_or_default();
+            if conflicts.is_empty() { Err(error) } else { Ok(StashApplyResult { conflicts }) }
+        }
+    }
+}
+
 /// Apply a stash entry to the working tree (keeps the entry in the stash list).
+/// A conflicted apply is not an error: the unmerged paths are returned and the
+/// stash entry is kept.
 #[tauri::command]
-pub async fn git_stash_apply(path: String, index: usize, expected: String) -> Result<(), String> {
-    run_blocking(move || with_staging_lock(&path, || {
-        local_merge::ensure_no_operation(&path)?;
-        verified_stash_ref(&path, index, &expected)?;
-        run_git(&path, &["stash", "apply", &expected])?;
-        Ok(())
-    }))
+pub async fn git_stash_apply(path: String, index: usize, expected: String) -> Result<StashApplyResult, String> {
+    run_blocking(move || with_staging_lock(&path, || stash_apply_inner(&path, index, &expected)))
     .await
 }
 
@@ -2931,29 +2965,63 @@ pub async fn git_stash_drop(path: String, index: usize, expected: String) -> Res
     .await
 }
 
-/// Files changed in a stash — diffed against its base commit (first parent), which
-/// sidesteps the multi-parent merge-commit quirks of `git show` on a stash.
-#[tauri::command]
-pub async fn git_stash_files(path: String, hash: String) -> Result<Vec<FileStat>, String> {
-    run_blocking(move || {
-        file_trace::validate_hash(&hash)?;
-        let base = format!("{hash}^1");
-        let numstat = run_git(&path, &["diff", "--numstat", "-M", "-z", &base, &hash])?;
-        let names = run_git(&path, &["diff", "--name-status", "-M", "-z", &base, &hash])?;
-        Ok(parse_diff_files(&numstat, &names))
-    })
-    .await
+/// The untracked-files commit (third parent) of a stash made with `-u`/`-a`, if
+/// any. It is a parentless commit whose tree holds only the untracked files.
+fn stash_untracked_commit(path: &str, hash: &str) -> Option<String> {
+    let spec = format!("{hash}^3^{{commit}}");
+    let commit = run_git(path, &["rev-parse", "--verify", "--quiet", &spec]).ok()?;
+    let commit = commit.trim().to_string();
+    let line = run_git(path, &["rev-list", "--parents", "-n", "1", &commit]).ok()?;
+    (line.split_whitespace().count() == 1).then_some(commit)
 }
 
-/// Diff of a single file within a stash (against the stash's base commit).
+fn stash_files_inner(path: &str, hash: &str) -> Result<Vec<FileStat>, String> {
+    file_trace::validate_hash(hash)?;
+    let base = format!("{hash}^1");
+    let numstat = run_git(path, &["diff", "--numstat", "-M", "-z", &base, hash])?;
+    let names = run_git(path, &["diff", "--name-status", "-M", "-z", &base, hash])?;
+    let mut files = parse_diff_files(&numstat, &names);
+    if let Some(untracked) = stash_untracked_commit(path, hash) {
+        // `--root` diffs the parentless commit against the empty tree, whatever
+        // the repository's object format is.
+        let numstat = run_git(path, &["diff-tree", "--root", "--no-commit-id", "-r", "--numstat", "-z", &untracked])?;
+        let names = run_git(path, &["diff-tree", "--root", "--no-commit-id", "-r", "--name-status", "-z", &untracked])?;
+        for file in parse_diff_files(&numstat, &names) {
+            if !files.iter().any(|known| known.path == file.path) {
+                files.push(file);
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn stash_file_diff_inner(path: &str, hash: &str, file: &str) -> Result<String, String> {
+    file_trace::validate_hash(hash)?;
+    let base = format!("{hash}^1");
+    let tracked = run_git(path, &["--literal-pathspecs", "diff", "-M", &base, hash, "--", file])?;
+    if !tracked.is_empty() {
+        return Ok(tracked);
+    }
+    let Some(untracked) = stash_untracked_commit(path, hash) else { return Ok(tracked) };
+    let blob = format!("{untracked}:{file}");
+    if run_git(path, &["cat-file", "-e", &blob]).is_err() {
+        return Ok(tracked);
+    }
+    run_git(path, &["--literal-pathspecs", "diff-tree", "--root", "--no-commit-id", "-r", "-p", &untracked, "--", file])
+}
+
+/// Files changed in a stash. Tracked changes are diffed against the stash's base
+/// commit (first parent), which sidesteps the multi-parent merge-commit quirks of
+/// `git show` on a stash; untracked files (third parent) are appended as added.
+#[tauri::command]
+pub async fn git_stash_files(path: String, hash: String) -> Result<Vec<FileStat>, String> {
+    run_blocking(move || stash_files_inner(&path, &hash)).await
+}
+
+/// Diff of a single file within a stash (tracked change or untracked addition).
 #[tauri::command]
 pub async fn git_stash_file_diff(path: String, hash: String, file: String) -> Result<String, String> {
-    run_blocking(move || {
-        file_trace::validate_hash(&hash)?;
-        let base = format!("{hash}^1");
-        run_git(&path, &["diff", "-M", &base, &hash, "--", &file])
-    })
-    .await
+    run_blocking(move || stash_file_diff_inner(&path, &hash, &file)).await
 }
 
 #[derive(Serialize)]

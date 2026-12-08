@@ -10,8 +10,10 @@ impl StagingRepo {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("gitkit-staging-{}-{nonce}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir()
+            .join(format!("gitkit-staging-{}-{nonce}-{serial}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let repo = Self(root);
         repo.git(&["init", "--initial-branch=main"]);
@@ -766,4 +768,129 @@ fn first_push_honors_a_failing_lfs_hook() {
     let error = runtime.block_on(git_push(repo.path().into(), None)).unwrap_err();
     assert!(error.contains("请安装 Git LFS"));
     assert!(remote.git(&["for-each-ref", "refs/heads"]).is_empty());
+}
+
+fn stash_hash(repo: &StagingRepo, index: usize) -> String {
+    repo.git(&["rev-parse", &format!("stash@{{{index}}}")]).trim().to_string()
+}
+
+fn committed_repo() -> StagingRepo {
+    let repo = StagingRepo::new(true);
+    repo.write("a.txt", "one\ntwo\n");
+    repo.git(&["add", "a.txt"]);
+    repo.git(&["commit", "-m", "add a"]);
+    repo
+}
+
+#[test]
+fn stash_files_and_diffs_cover_tracked_and_untracked_files() {
+    let repo = committed_repo();
+    repo.write("a.txt", "one\nchanged\n");
+    repo.write("new file.txt", "x\ny\nz\n");
+    repo.write("-dash*.txt", "star\n");
+    repo.git(&["stash", "push", "-u", "-m", "mixed"]);
+    let hash = stash_hash(&repo, 0);
+    let files = stash_files_inner(repo.path(), &hash).unwrap();
+    let by_path = |p: &str| files.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("missing {p}"));
+    assert_eq!(files.len(), 3);
+    assert_eq!((by_path("a.txt").status.as_str(), by_path("a.txt").additions, by_path("a.txt").deletions), ("M", 1, 1));
+    assert_eq!((by_path("new file.txt").status.as_str(), by_path("new file.txt").additions, by_path("new file.txt").deletions), ("A", 3, 0));
+    assert_eq!(by_path("-dash*.txt").status, "A");
+    let tracked = stash_file_diff_inner(repo.path(), &hash, "a.txt").unwrap();
+    assert!(tracked.contains("+changed") && tracked.contains("-two"));
+    let added = stash_file_diff_inner(repo.path(), &hash, "new file.txt").unwrap();
+    assert!(added.contains("new file mode") && added.contains("+x") && added.contains("+z"));
+    // Literal pathspec: a glob-looking name must not pull in other files.
+    let star = stash_file_diff_inner(repo.path(), &hash, "-dash*.txt").unwrap();
+    assert!(star.contains("+star") && !star.contains("new file.txt"));
+}
+
+#[test]
+fn stash_with_only_untracked_files_lists_them_and_without_third_parent_is_unchanged() {
+    let repo = committed_repo();
+    repo.write("only.txt", "solo\n");
+    repo.git(&["stash", "push", "-u", "-m", "only new"]);
+    let only = stash_hash(&repo, 0);
+    let files = stash_files_inner(repo.path(), &only).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!((files[0].path.as_str(), files[0].status.as_str(), files[0].additions), ("only.txt", "A", 1));
+    assert!(stash_file_diff_inner(repo.path(), &only, "only.txt").unwrap().contains("+solo"));
+    assert!(stash_file_diff_inner(repo.path(), &only, "missing.txt").unwrap().is_empty());
+
+    repo.write("a.txt", "one\nplain\n");
+    repo.git(&["stash", "push", "-m", "tracked only"]);
+    let plain = stash_hash(&repo, 0);
+    assert!(stash_untracked_commit(repo.path(), &plain).is_none());
+    let files = stash_files_inner(repo.path(), &plain).unwrap();
+    assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+}
+
+#[test]
+fn stash_files_support_sha256_repositories() {
+    let root = std::env::temp_dir().join(format!("gitkit-stash-sha256-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir(&root).unwrap();
+    let path = root.to_str().unwrap();
+    if run_git(path, &["init", "--object-format=sha256", "--initial-branch=main"]).is_err() {
+        let _ = std::fs::remove_dir_all(&root);
+        return; // This Git build has no sha256 support.
+    }
+    for args in [["config", "user.name", "F"], ["config", "user.email", "f@example.invalid"]] {
+        run_git(path, &args).unwrap();
+    }
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    run_git(path, &["add", "a.txt"]).unwrap();
+    run_git(path, &["commit", "-m", "base"]).unwrap();
+    std::fs::write(root.join("n.txt"), "new\n").unwrap();
+    run_git(path, &["stash", "push", "-u", "-m", "s"]).unwrap();
+    let hash = run_git(path, &["rev-parse", "stash@{0}"]).unwrap().trim().to_string();
+    let files = stash_files_inner(path, &hash).unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(stash_file_diff_inner(path, &hash, "n.txt").unwrap().contains("+new"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn stash_apply_restores_files_keeps_the_entry_and_reports_no_conflicts() {
+    let repo = committed_repo();
+    repo.write("a.txt", "one\nstashed\n");
+    repo.write("fresh.txt", "fresh\n");
+    repo.git(&["stash", "push", "-u", "-m", "restore"]);
+    let hash = stash_hash(&repo, 0);
+    let result = stash_apply_inner(repo.path(), 0, &hash).unwrap();
+    assert!(result.conflicts.is_empty());
+    assert_eq!(std::fs::read_to_string(repo.0.join("a.txt")).unwrap(), "one\nstashed\n");
+    assert_eq!(std::fs::read_to_string(repo.0.join("fresh.txt")).unwrap(), "fresh\n");
+    assert_eq!(stash_hash(&repo, 0), hash);
+    // A stale hash or index is still rejected before touching the tree.
+    assert!(stash_apply_inner(repo.path(), 1, &hash).is_err());
+}
+
+#[test]
+fn conflicting_stash_apply_returns_the_unmerged_paths_and_keeps_the_entry() {
+    let repo = committed_repo();
+    repo.write("a.txt", "one\nstash side\n");
+    repo.git(&["stash", "push", "-m", "conflict"]);
+    let hash = stash_hash(&repo, 0);
+    repo.write("a.txt", "one\nhead side\n");
+    repo.git(&["commit", "-am", "diverge"]);
+    let result = stash_apply_inner(repo.path(), 0, &hash).unwrap();
+    assert_eq!(result.conflicts, ["a.txt"]);
+    assert_eq!(stash_hash(&repo, 0), hash);
+    assert!(std::fs::read_to_string(repo.0.join("a.txt")).unwrap().contains("<<<<<<<"));
+    // The conflict now predates any further apply and must not be blamed on it.
+    let error = stash_apply_inner(repo.path(), 0, &hash).unwrap_err();
+    assert!(error.contains("未解决的冲突"));
+}
+
+#[test]
+fn non_conflict_stash_apply_failures_keep_the_original_error() {
+    let repo = committed_repo();
+    repo.write("a.txt", "one\nstashed\n");
+    repo.git(&["stash", "push", "-m", "dirty"]);
+    let hash = stash_hash(&repo, 0);
+    repo.write("a.txt", "one\nlocal edit\n");
+    let error = stash_apply_inner(repo.path(), 0, &hash).unwrap_err();
+    assert!(!error.is_empty());
+    assert_eq!(std::fs::read_to_string(repo.0.join("a.txt")).unwrap(), "one\nlocal edit\n");
 }

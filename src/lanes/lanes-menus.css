@@ -40,8 +40,9 @@
 .lk-tree-row:hover:not([aria-disabled]), .lk-menu-row:hover { background: var(--lk-hover); }
 .lk-tree-row[data-active], .lk-menu-row[data-active] { background: var(--lk-chip); }
 .lk-tree-row[data-empty] { opacity: 0.55; }
-.lk-tree-trunk { color: var(--lk-sec); font-weight: 650; }
-.lk-tree-trunk em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--lk-muted); }
+.lk-tree-trunk { font-weight: 650; cursor: pointer; }
+.lk-tree-trunk > svg, .lk-tree-trunk em { flex-shrink: 0; }
+.lk-tree-trunk em { font-style: normal; font-size: 11px; color: var(--lk-muted); }
 .lk-tree-indent { position: relative; flex-shrink: 0; width: calc(var(--lk-depth) * 14px - 4px); align-self: stretch; }
 .lk-tree-indent::after {
   content: ""; position: absolute; right: 0; top: 0; width: 8px; height: 50%;

@@ -96,7 +96,7 @@ export function Dock({ project, projects, model, demo, status, changes, current,
     return () => document.fonts.removeEventListener("loadingdone", measure);
   }, []);
 
-  return <div className="lk-dock-wrap">
+  return <div className="lk-dock-wrap" data-more-open={more.mounted || undefined}>
     <nav className="lk-dock" ref={ref} aria-label={tx("主导航")}>
       <Segment open={menu === "project"} onClick={e => toggle("project", e.currentTarget)} label={repoLabel}
         icon={<span className="lk-repo-icon"><FolderGit2 size={15} aria-hidden="true" /></span>}
