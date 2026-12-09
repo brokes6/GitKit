@@ -82,6 +82,8 @@ export interface StackModel {
   trunkBranch?: LaneBranch;
   trunkCommits: LaneCommit[];
   nodes: Map<string, StackNode>;
+  remoteBranches: ReadonlyMap<string, LaneBranch>;
+  commitsByHash: ReadonlyMap<string, LaneCommit>;
   roots: string[];
   stacks: Stack[];
   /** Per branch: where it was merged, oldest merge first. */
@@ -91,6 +93,10 @@ export interface StackModel {
    * order work usually reaches them; the trunk is always last.
    */
   longLived: string[];
+}
+
+export function remoteLaneId(name: string): string {
+  return `remote:${name}`;
 }
 
 const TRUNK_NAMES = ["main", "master", "trunk", "develop"];
@@ -238,7 +244,8 @@ export function buildStackModel(
     if (node.merged) node.behindBase = null;
   }
 
-  return { trunk, trunkBranch, trunkCommits, nodes, roots, stacks, merges, longLived };
+  const remoteBranches = new Map(branches.filter(b => b.isRemote).map(b => [remoteLaneId(b.name), b]));
+  return { trunk, trunkBranch, trunkCommits, nodes, remoteBranches, commitsByHash: byHash, roots, stacks, merges, longLived };
 }
 
 const MERGE_WALK = 200;
@@ -372,7 +379,7 @@ function walkToExplicitBase(
   return { own, fork: null };
 }
 
-function firstParentChain(head: string | undefined, byHash: Map<string, LaneCommit>, limit: number): LaneCommit[] {
+export function firstParentChain(head: string | undefined, byHash: ReadonlyMap<string, LaneCommit>, limit: number): LaneCommit[] {
   const out: LaneCommit[] = [];
   const seen = new Set<string>();
   let h = head;

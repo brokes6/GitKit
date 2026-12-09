@@ -34,21 +34,22 @@ export const Lane = memo(function Lane({ model, view, slot, index, focused, curr
   const key = slot.key;
   const pick = useCallback((branch: string) => handlers.onPick(key, branch), [handlers, key]);
   const branchColor = useBranchColor();
-  const style = { "--lk-branch": branchColor(view.id) } as CSSProperties;
+  const style = { "--lk-branch": branchColor(view.branch.name) } as CSSProperties;
   const isCurrent = current === view.id;
+  const upstream = (current === model.trunk ? model.trunkBranch : model.nodes.get(current ?? "")?.branch)?.upstream;
 
-  return <section className="lk-lane" data-lane-id={view.id} aria-label={view.id} style={style}>
+  return <section className="lk-lane" data-lane-id={view.id} aria-label={view.branch.name} style={style}>
     <div className="lk-lane-top" onPointerDown={(e) => handlers.onDragStart(e, slot.key)}
       onContextMenu={(e) => handlers.onContextMenu(e, { kind: "branch", branch: view.id, slotKey: slot.key })}
       title={tx("拖动以调整区域顺序")}>
-      <LaneCapsule model={model} branch={view.id} role={view.role} index={index}
+      <LaneCapsule model={model} branch={view.id} branchName={view.branch.name} role={view.role} index={index}
         laneIndex={handlers.laneIndex} current={current} onPick={pick} />
     </div>
     <div className="lk-deck">
       <article className="lk-card" data-lane-card={view.id} data-branch={view.id}
         data-focused={focused || undefined} data-current={isCurrent || undefined} style={style}
         onPointerEnter={() => handlers.onHover(view.id)} onPointerLeave={() => handlers.onHover(null)}>
-        <CardHeader view={view} slotKey={slot.key} current={current} request={request}
+        <CardHeader view={view} slotKey={slot.key} current={current} upstream={upstream} request={request}
           sequential={model.longLived.length >= 2} requestDrag={requestDrag}
           createRequestLabel={createRequestLabel} handlers={handlers} />
         <div className="lk-card-body" data-lane-scroll={view.id}>
@@ -57,7 +58,9 @@ export const Lane = memo(function Lane({ model, view, slot, index, focused, curr
           {view.rows.length > 0
             ? <CommitList commits={view.rows} hidden={view.hidden} slot={slot} previewHash={previewHash}
               onPreview={handlers.onPreviewCommit} onOpen={handlers.onOpenCommit} onMenu={handlers.onContextMenu} />
-            : <div className="lk-card-empty">{view.merged
+            : <div className="lk-card-empty">{view.branch.isRemote
+              ? tx("本次读取的记录中没有这个分支的提交")
+              : view.merged
               ? tf("内容和 {0} 一致，没有未合并的提交", model.trunk)
               : view.empty
               ? tf("和 {0} 没有差异，可能已合并或刚创建", model.trunk)
@@ -71,15 +74,16 @@ export const Lane = memo(function Lane({ model, view, slot, index, focused, curr
   </section>;
 });
 
-const CardHeader = memo(function CardHeader({ view, slotKey, current, request, createRequestLabel, sequential, requestDrag, handlers }: {
-  view: LaneView; slotKey: Slot["key"]; current?: string; handlers: LaneHandlers;
+const CardHeader = memo(function CardHeader({ view, slotKey, current, upstream, request, createRequestLabel, sequential, requestDrag, handlers }: {
+  view: LaneView; slotKey: Slot["key"]; current?: string; upstream?: string; handlers: LaneHandlers;
   request?: LaneRequest; createRequestLabel?: string; sequential: boolean; requestDrag?: LaneProps["requestDrag"];
 }) {
   const { id, branch, isTrunk, rows, hidden } = view;
   const isCurrent = current === id;
+  const canCheckout = branch.isRemote ? upstream !== branch.name : !isCurrent;
   const lastCommit = rows[0];
   const mergedAt = view.merged ? view.flow.find((s) => s.merge && view.fork && s.into === view.fork.base)?.merge : undefined;
-  const checkoutLabel = tf("切换到 {0}", id);
+  const checkoutLabel = tf("切换到 {0}", branch.name);
   const createLabel = tf("基于 {0} 新建分支", id);
 
   return <header className="lk-card-head" onClick={() => handlers.onFocus(slotKey, id)}
@@ -87,18 +91,18 @@ const CardHeader = memo(function CardHeader({ view, slotKey, current, request, c
     <div className="lk-card-title">
       <button type="button" className="lk-card-branch" data-drag={requestDrag}
         title={requestDrag === "ready" ? `${id}\n${tx("拖到其他分支上，创建合并请求")}`
-          : requestDrag === "unpushed" ? `${id}\n${tx("推送后可拖到其他分支上创建合并请求")}` : id}
+          : requestDrag === "unpushed" ? `${id}\n${tx("推送后可拖到其他分支上创建合并请求")}` : branch.name}
         onPointerDown={requestDrag ? (e) => handlers.onRequestDragStart(e, id) : undefined}>
         <span className="lk-dot" aria-hidden="true" />
-        <span className="lk-card-name">{id}</span>
+        <span className="lk-card-name">{branch.name}</span>
       </button>
       <div className="lk-card-actions">
-        {!isCurrent && <button type="button" className="lk-icon-button" data-action="switch" data-hint={checkoutLabel} aria-label={checkoutLabel}
-          onClick={(e) => { e.stopPropagation(); handlers.onCheckout(id); }}><ActionIcon action="switch" /></button>}
-        <button type="button" className="lk-icon-button" data-action="branch" data-hint={createLabel} aria-label={createLabel}
+        {canCheckout && <button type="button" className="lk-icon-button" data-action="switch" data-hint={checkoutLabel} aria-label={checkoutLabel}
+          onClick={(e) => { e.stopPropagation(); handlers.onCheckout(branch.name, branch.isRemote); }}><ActionIcon action="switch" /></button>}
+        {!branch.isRemote && <button type="button" className="lk-icon-button" data-action="branch" data-hint={createLabel} aria-label={createLabel}
           onClick={(e) => { e.stopPropagation(); handlers.onCreateFrom(slotKey, id); }}>
           <ActionIcon action="branch" />
-        </button>
+        </button>}
         {!request && createRequestLabel &&
           <button type="button" className="lk-icon-button lk-request-create"
             data-action="request" data-hint={createRequestLabel} aria-label={createRequestLabel}
@@ -113,7 +117,8 @@ const CardHeader = memo(function CardHeader({ view, slotKey, current, request, c
       {isCurrent && isTrunk && <span className="lk-tag">{tx("主干")}</span>}
       {view.longLived && !isTrunk && <span className="lk-tag" title={tx("会合入其他分支的长期分支，例如测试、预发环境")}>{tx("长期分支")}</span>}
       {view.merged && <span className="lk-tag lk-tag-ok" title={tf("最新提交已合并到 {0}", view.fork?.base ?? "")}>{tx("已合并")}</span>}
-      {!branch.upstream && !isTrunk && <span className="lk-tag">{tx("未推送")}</span>}
+      {branch.isRemote && <span className="lk-tag">{tx("远端分支")}</span>}
+      {!branch.isRemote && !branch.upstream && !isTrunk && <span className="lk-tag">{tx("未推送")}</span>}
       {branch.ahead > 0 && <span className="lk-tag lk-tag-ahead" title={tf("有 {0} 个提交还没推送", branch.ahead)}>↑{branch.ahead}</span>}
       {branch.behind > 0 && <span className="lk-tag lk-tag-warn" title={tf("远程有 {0} 个新提交", branch.behind)}>↓{branch.behind}</span>}
       {request && <RequestChip request={request} branch={id} onOpen={handlers.onOpenRequest} />}

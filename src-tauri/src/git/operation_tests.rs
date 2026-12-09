@@ -217,6 +217,64 @@ fn undo_branch_creation_of_a_tracking_branch_only_removes_its_local_ref() {
     }
 }
 
+#[test]
+fn remote_checkout_creates_and_reuses_an_attached_tracking_branch() {
+    let repo = TestRepo::new();
+    let path = repo.path();
+    let reference = "refs/remotes/origin/feature/topic";
+    repo.git(&["remote", "add", "origin", "."]);
+    repo.git(&["config", "branch.autoSetupMerge", "false"]);
+    repo.git(&["update-ref", reference, "HEAD"]);
+    repo.git(&["update-ref", "refs/remotes/origin/feature/HEAD", "HEAD"]);
+    repo.git(&["symbolic-ref", "refs/remotes/origin/HEAD", reference]);
+    repo.git(&["tag", "origin/feature/topic"]);
+
+    let branches = tauri::async_runtime::block_on(git_branches(path.into())).unwrap();
+    let remotes: Vec<_> = branches.iter().filter(|branch| branch.is_remote).map(|branch| branch.name.as_str()).collect();
+    assert_eq!(remotes, ["origin/feature/HEAD", "origin/feature/topic"]);
+    let checkout = |branch: &str| tauri::async_runtime::block_on(git_checkout_remote(path.into(), branch.into()));
+    assert!(checkout("origin/HEAD").is_err());
+    assert_eq!(checkout("origin/feature/topic").unwrap(), "feature/topic");
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/feature/topic");
+    assert_eq!(repo.git(&["rev-parse", "--symbolic-full-name", "@{upstream}"]), reference);
+
+    repo.git(&["branch", "-m", "my-topic"]);
+    repo.git(&["switch", "main"]);
+    repo.git(&["branch", "feature/topic"]);
+    assert_eq!(checkout("origin/feature/topic").unwrap(), "my-topic");
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/my-topic");
+    assert_eq!(repo.git(&["rev-parse", "--symbolic-full-name", "@{upstream}"]), reference);
+}
+
+#[test]
+fn remote_checkout_leaves_existing_branches_and_edits_on_failure() {
+    let repo = TestRepo::new();
+    let path = repo.path();
+    let file = repo.0.join("tracked.txt");
+    std::fs::write(&file, "base\n").unwrap();
+    repo.git(&["add", "tracked.txt"]);
+    repo.git(&["commit", "-m", "tracked base"]);
+    repo.git(&["remote", "add", "origin", "."]);
+    repo.git(&["remote", "add", "upstream", "."]);
+    repo.git(&["switch", "-c", "fixture"]);
+    std::fs::write(&file, "remote change\n").unwrap();
+    repo.git(&["commit", "-am", "remote change"]);
+    repo.git(&["update-ref", "refs/remotes/upstream/topic", "HEAD"]);
+    repo.git(&["update-ref", "refs/remotes/upstream/dirty", "HEAD"]);
+    repo.git(&["switch", "main"]);
+    repo.git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+    repo.git(&["branch", "--track", "topic", "origin/topic"]);
+    let checkout = |branch: &str| tauri::async_runtime::block_on(git_checkout_remote(path.into(), branch.into()));
+
+    assert!(checkout("upstream/topic").is_err());
+    assert_eq!(repo.git(&["rev-parse", "--symbolic-full-name", "topic@{upstream}"]), "refs/remotes/origin/topic");
+    std::fs::write(&file, "local edit\n").unwrap();
+    assert!(checkout("upstream/dirty").is_err());
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert!(repo.git(&["branch", "--list", "dirty"]).is_empty());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "local edit\n");
+}
+
 fn force_push_fixture() -> (TestRepo, String) {
     let repo = TestRepo::new();
     let remote = repo.0.join("remote.git");

@@ -30,7 +30,7 @@ function measureDockSegments(buttons: HTMLButtonElement[]) {
   });
 }
 
-export function Dock({ project, projects, model, demo, status, changes, current, laneIndex, onPick, onSelectProject, onOpenProject, onCloneProject,
+export function Dock({ project, projects, model, demo, status, changes, current, laneIndex, onPick, onCheckout, onCheckoutRemote, onSelectProject, onOpenProject, onCloneProject,
   readProjectStatus, onOpenChanges, changesOpen, onFetch, onPull, onPush, pushHint, onInspectPush, busy, moreActions, onOpenSettings, inbox,
   create, defaultBase, busyCreate, onOpenCreate, onCloseCreate, onSubmitCreate, existing }: LanesWorkspaceProps & {
   model: StackModel | null; current?: LaneBranch; laneIndex: (branch: string) => number; onPick: (b: string) => void;
@@ -122,8 +122,13 @@ export function Dock({ project, projects, model, demo, status, changes, current,
         value={<span className="lk-seg-branch" style={current ? { "--lk-branch": branchColor(current.name) } as CSSProperties : undefined}>
           {current && <span className="lk-dot" aria-hidden="true" />}<span>{current?.name ?? "—"}</span></span>}>
         {model && <div className="lk-menu lk-menu-wide">
-          <BranchTree model={model} laneIndex={laneIndex} current={current?.name} title={tx("分支树 · 点击显示")}
-            onPick={(b) => { setMenu(null); onPick(b); }} trunkInfo={trunk ? <>
+          <BranchTree key={project?.path} model={model} laneIndex={laneIndex} current={current?.name} title={tx("单击查看 · 双击切换")}
+            checkout={{
+              upstream: current?.upstream,
+              local: name => { close(); onCheckout(name); },
+              remote: onCheckoutRemote && (name => { close(); onCheckoutRemote(name); }),
+            }}
+            onPick={onPick} trunkInfo={trunk ? <>
               {trunk.behind > 0 && <span className="lk-sync"><ArrowDown size={11} aria-hidden="true" />{trunk.behind}</span>}
               {trunk.ahead > 0 && <span className="lk-sync"><ArrowUp size={11} aria-hidden="true" />{trunk.ahead}</span>}
             </> : null} />

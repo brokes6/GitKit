@@ -346,7 +346,7 @@ export async function cloneRepo(
 export async function loadBranches(path: string, includeRemote = false): Promise<Branch[]> {
   const raw = await invoke<RBranch[]>("git_branches", { path });
   return raw
-    .filter((b) => (!b.is_remote || includeRemote) && !b.name.endsWith("/HEAD"))
+    .filter((b) => !b.is_remote || includeRemote)
     .map((b) => ({
       name: b.name,
       remote: b.upstream ?? undefined,
@@ -469,7 +469,7 @@ export async function loadRemotes(path: string, branchesRead = loadBranches(path
   ]);
   const byRemote = new Map<string, string[]>();
   for (const b of branches) {
-    if (!b.isRemote || b.name.endsWith("/HEAD")) continue;
+    if (!b.isRemote) continue;
     const slash = b.name.indexOf("/");
     if (slash < 0) continue;
     const rem = b.name.slice(0, slash);
@@ -623,6 +623,10 @@ export async function hasChanges(path: string): Promise<boolean> {
 
 export async function checkoutBranch(path: string, branch: string): Promise<void> {
   await invoke("git_checkout", { path, branch });
+}
+
+export function checkoutRemoteBranch(path: string, branch: string): Promise<string> {
+  return invoke("git_checkout_remote", { path, branch });
 }
 
 export async function stashPush(path: string, message = "", name?: string, email?: string): Promise<void> {

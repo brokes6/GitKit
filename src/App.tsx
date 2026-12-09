@@ -29,7 +29,7 @@ import {
 import {
   loadProjectStatusSummary, readPushInfo, invoke, pickRepoFolder, openRepo, initRepo, loadBranches, loadRemotes, loadHistory,
   loadWorkingStatus, ignoreUntracked, stageFiles, unstageFiles, loadCommitFiles, commitFileDiff, workingFileDiff, filePreview,
-  attributeBranches, hasChanges, checkoutBranch, stashPush, stashList, stashApply, stashDrop, stashFiles, stashFileDiff, cherryPick, cherryPickPreflight,
+  attributeBranches, hasChanges, checkoutBranch, checkoutRemoteBranch, stashPush, stashList, stashApply, stashDrop, stashFiles, stashFileDiff, cherryPick, cherryPickPreflight,
   createBranch, undoBranchCreation, type BranchCreation, deleteBranch, renameBranch, removeWorktree, checkoutSync, commit as gitCommit, undoCommitPreview, undoLastCommit, fetchAll, pull, push, forcePushTarget, forcePushPreview, forcePush,
   createPullRequest, lookupBranchRequest, openPlatformRequest, type PlatformRequest, BranchInUseError, branchColor, createBranchColors, checkForUpdate, getAppVersion, discardFile, discardAll,
   checkDeps, mergePreview, loadTags, createTag, pushTag, githubCreateRepo, gitlabCreateRepo, gitRemoteAdd,
@@ -5248,7 +5248,8 @@ export default function App() {
   const [loadError, setLoadError] = useState<{ path: string; msg: string } | null>(null);
   const [historyReadPath, setHistoryReadPath] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [checkoutTarget, setCheckoutTarget] = useState<{ branch: string; dirty: boolean } | null>(null);
+  const [checkoutTarget, setCheckoutTarget] = useState<{ path: string; branch: string; remote: boolean; dirty: boolean } | null>(null);
+  const checkoutRequest = useRef(0);
   const [coverage, setCoverage] = useState<CoverageTarget | null>(null);
   const [cherryTarget, setCherryTarget] = useState<{ path: string; commit: Commit } | null>(null);
   const [cherryConflict, setCherryConflict] = useState<{ path: string; commit: Commit; target: string; files: string[] } | null>(null);
@@ -5673,6 +5674,7 @@ export default function App() {
   useEffect(() => {
     setMergeOpen(false); setOperationContinueRequest(null);
     setCoverage(null); setCherryTarget(null); setCherryConflict(null); cherryPreflightRequest.current++;
+    setCheckoutTarget(null); checkoutRequest.current++;
   }, [path]);
   useEffect(() => {
     let cancelled = false;
@@ -6993,8 +6995,8 @@ export default function App() {
   };
 
   // The actual switch (from the dialog when dirty, or directly when clean).
-  const performCheckout = async (branch: string, stash: boolean) => {
-    if (!activeProject || gitBusy || busyLabel) return;
+  const performCheckout = async (branch: string, stash: boolean, remote: boolean) => {
+    if (!activeProject || gitBusyRef.current || busyLabel) return;
     if (!canChangeBranchState()) return;
     const p = activeProject.path;
     const projectId = activeProject.id;
@@ -7010,16 +7012,18 @@ export default function App() {
     let outcomePhase = tx("工作区已更新");
     try {
       if (stash) await stashWithSelectedIdentity(p, tf("GitKit: 切换到 {0} 前的改动", branch));
-      await checkoutBranch(p, branch);
-      setProjects((prev) => prev.map((project) => project.id === projectId ? { ...project, branch } : project));
+      let localBranch = branch;
+      if (remote) localBranch = await checkoutRemoteBranch(p, branch);
+      else await checkoutBranch(p, branch);
+      setProjects((prev) => prev.map((project) => project.id === projectId ? { ...project, branch: localBranch } : project));
       realCache.current.delete(p);
       if (activePathRef.current === p) {
-        setCurrentBranch(branch);
+        setCurrentBranch(localBranch);
         pendingViewReset.current = true;   // branch changed → reset to the new branch
         setReloadTick((n) => n + 1);
       }
-      toast.success(stash ? tf("已储藏改动并切换到 {0}", branch) : tf("已切换到 {0}", branch));
-      if (stash) outcomeTitle = tf("已储藏并切换到 {0}", branch);
+      toast.success(stash ? tf("已储藏改动并切换到 {0}", localBranch) : tf("已切换到 {0}", localBranch));
+      outcomeTitle = stash ? tf("已储藏并切换到 {0}", localBranch) : tf("已切换到 {0}", localBranch);
     } catch (e) {
       outcome = "error";
       outcomeTitle = tx("切换失败");
@@ -7030,24 +7034,31 @@ export default function App() {
     }
   };
 
-  // ── branch checkout (double-click a branch) ──
+  // ── branch checkout ──
   // Clean tree → switch straight away (no confirm); dirty → ask (to offer stash).
-  const requestCheckout = async (branch: string) => {
+  const requestCheckout = async (branch: string, remote = false) => {
     if (!isReal || !activeProject) { toast(tx("仅真实仓库支持切换分支")); return; }
-    if (gitBusy || busyLabel) return;
+    if (gitBusyRef.current || busyLabel) return;
     if (!canChangeBranchState()) return;
-    if (branch === currentBranch) return;
+    if (branch === (remote ? checkedOut?.remote : currentBranch)) return;
     // git refuses to check out a branch that another worktree already holds.
-    const wt = branches.find((b) => b.name === branch)?.worktree;
+    const wt = remote ? undefined : branches.find((b) => b.name === branch)?.worktree;
     if (wt) { toast(tf("分支 {0} 正被工作树占用：{1}", branch, wt)); return; }
+    const repoPath = activeProject.path;
+    const request = ++checkoutRequest.current;
     try {
-      const dirty = await hasChanges(activeProject.path);
-      if (dirty) setCheckoutTarget({ branch, dirty });
-      else performCheckout(branch, false);
-    } catch (e) { toast.error(String(e)); }
+      const dirty = await hasChanges(repoPath);
+      if (request !== checkoutRequest.current || activePathRef.current !== repoPath || gitBusyRef.current) return;
+      if (dirty) setCheckoutTarget({ path: repoPath, branch, remote, dirty });
+      else await performCheckout(branch, false, remote);
+    } catch (e) {
+      if (request === checkoutRequest.current && activePathRef.current === repoPath) toast.error(String(e));
+    }
   };
   const doCheckout = (stash: boolean) => {
-    if (checkoutTarget) performCheckout(checkoutTarget.branch, stash);
+    if (checkoutTarget && checkoutTarget.path === activePathRef.current) {
+      void performCheckout(checkoutTarget.branch, stash, checkoutTarget.remote);
+    }
   };
 
   // ── local-branch rename / delete (sidebar right-click) ──
@@ -7873,6 +7884,7 @@ export default function App() {
             windowControls={IS_WINDOWS ? <WindowControls /> : undefined}
             onCreateBranch={createLaneBranch}
             onCheckout={(branch) => { void requestCheckout(branch); }}
+            onCheckoutRemote={remotes.length || view?.trackingBranches?.length ? branch => { void requestCheckout(branch, true); } : undefined}
             onFetch={gitAvailable && dataReady && !switching && remotes.length > 0 ? () => runGitAction("fetch") : undefined}
             onPull={hasHead && dataReady && !switching && operationKnown && !activeRepoOperation && remotes.length > 0 ? () => runGitAction("pull") : undefined}
             pushHint={pushHint?.key === pushHintKey ? pushHint.text : undefined} onInspectPush={inspectPush}
@@ -8002,7 +8014,7 @@ export default function App() {
         ) : null}</DialogPresence>
 
         <DialogPresence>{coverage && coverage.path === path ? <CommitCoverageDialog target={coverage} onClose={() => setCoverage(null)} /> : null}</DialogPresence>
-        <DialogPresence>{checkoutTarget ? (
+        <DialogPresence>{checkoutTarget && checkoutTarget.path === path ? (
           <Modal title={tf("切换到 {0}", checkoutTarget.branch)} Icon={GitBranch}
             onClose={() => setCheckoutTarget(null)} width={440}
             footer={

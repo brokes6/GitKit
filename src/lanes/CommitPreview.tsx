@@ -60,7 +60,7 @@ export function CommitPreview({ anchor, keyboard, view, commit, request, onClose
   const date = new Date(commit.date);
   const locale = getCurrentLanguage() === "en" ? "en-US" : "zh-CN";
   const dateLabel = date.toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
-  const style = { left: place.left, top: place.top, maxHeight: place.maxHeight, "--lk-branch": branchColor(view.id) } as CSSProperties;
+  const style = { left: place.left, top: place.top, maxHeight: place.maxHeight, "--lk-branch": branchColor(branch.name) } as CSSProperties;
 
   return <div id="lk-commit-preview" ref={ref} className="lk-popover lk-commit-preview"
     role="dialog" aria-labelledby="lk-commit-preview-branch" tabIndex={-1}
@@ -68,7 +68,7 @@ export function CommitPreview({ anchor, keyboard, view, commit, request, onClose
     <header className="lk-preview-header">
       <span className="lk-preview-branch-icon"><GitBranch size={17} aria-hidden="true" /></span>
       <div className="lk-preview-branch">
-        <strong id="lk-commit-preview-branch" title={view.id}>{view.id}</strong>
+        <strong id="lk-commit-preview-branch" title={branch.name}>{branch.name}</strong>
         <div className="lk-preview-tags">
           {branch.current && <span className="lk-tag lk-tag-current">{tx("当前")}</span>}
           {view.isTrunk && <span className="lk-tag">{tx("主干")}</span>}

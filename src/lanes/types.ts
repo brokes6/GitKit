@@ -81,6 +81,7 @@ export interface LanesWorkspaceProps {
   /** Create without switching; the workspace records the base itself. */
   onCreateBranch: (name: string, base: string) => Promise<void>;
   onCheckout: (branch: string) => void;
+  onCheckoutRemote?: (branch: string) => void;
   onFetch?: () => void;
   onPull?: () => void;
   pushHint?: string;
@@ -134,7 +135,7 @@ export interface LaneHandlers {
   onPick: (slotKey: number, branch: string) => void;
   /** Open the create-branch popover with `branch` as the base. */
   onCreateFrom: (slotKey: number, branch: string) => void;
-  onCheckout: (branch: string) => void;
+  onCheckout: (branch: string, remote?: boolean) => void;
   onOpenChanges: (path?: string) => void;
   onOpenCommit: (hash: string) => void;
   onPreviewCommit: (slot: Slot, hash: string, anchor: HTMLElement, keyboard: boolean) => void;

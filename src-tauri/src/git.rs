@@ -453,7 +453,7 @@ fn linked_worktree_branches_with(run: impl Fn(&[&str]) -> Result<String, String>
 #[tauri::command]
 pub async fn git_branches(path: String) -> Result<Vec<BranchInfo>, String> {
     run_blocking(move || {
-    let fmt = "--format=%(refname:short)%1f%(objectname:short)%1f%(upstream:short)%1f%(HEAD)%1f%(refname)%1f%(objectname)%1f%(upstream:track,nobracket)";
+    let fmt = "--format=%(refname)%1f%(objectname:short)%1f%(upstream:short)%1f%(HEAD)%1f%(symref)%1f%(objectname)%1f%(upstream:track,nobracket)";
     let out = project_overview::read_overview_refs(&path, fmt, &["refs/heads", "refs/remotes"])?;
     let worktrees = linked_worktree_branches(&path);
     let mut res = Vec::new();
@@ -465,14 +465,14 @@ pub async fn git_branches(path: String) -> Result<Vec<BranchInfo>, String> {
         if f.len() < 7 {
             continue;
         }
-        // refname:short may include "heads/" when a tag has the same name.
-        // Local branch actions need the literal name below refs/heads/.
-        let name = f[4].strip_prefix("refs/heads/").unwrap_or(f[0]);
-        // Skip the symbolic remote HEAD (e.g. "origin/HEAD").
-        if name.ends_with("/HEAD") {
+        let reference = f[0];
+        let is_remote = reference.starts_with("refs/remotes/");
+        // The symbolic default (such as origin/HEAD) is an alias, not a branch.
+        if is_remote && !f[4].is_empty() {
             continue;
         }
-        let is_remote = f[4].starts_with("refs/remotes/");
+        let namespace = if is_remote { "refs/remotes/" } else { "refs/heads/" };
+        let name = reference.strip_prefix(namespace).unwrap_or(reference);
         let upstream = if f[2].is_empty() {
             None
         } else {
@@ -483,7 +483,7 @@ pub async fn git_branches(path: String) -> Result<Vec<BranchInfo>, String> {
         let worktree = if is_remote {
             None
         } else {
-            worktrees.get(f[4]).cloned()
+            worktrees.get(reference).cloned()
         };
         res.push(BranchInfo {
             name: name.to_string(),
@@ -1630,6 +1630,44 @@ pub async fn git_checkout(path: String, branch: String) -> Result<(), String> {
         Ok(())
     }))
     .await
+}
+
+/// Switch to a local branch tracking the selected remote ref, creating one when needed.
+#[tauri::command]
+pub async fn git_checkout_remote(path: String, branch: String) -> Result<String, String> {
+    run_blocking(move || with_staging_lock(&path, || {
+        local_merge::ensure_no_operation(&path)?;
+        let target = format!("refs/remotes/{branch}");
+        let refs = project_overview::read_overview_refs(
+            &path, "--format=%(refname)%1f%(symref)%1f%(upstream)%1f%(HEAD)", &["refs/heads", &target],
+        )?;
+        let mut target_exists = false;
+        let mut tracking_branch = None;
+        for line in refs.lines() {
+            let fields: Vec<&str> = line.split('\x1f').collect();
+            let [reference, symbolic, upstream, head] = fields.as_slice() else { continue };
+            if !symbolic.is_empty() {
+                continue;
+            }
+            if *reference == target {
+                target_exists = true;
+            }
+            if *upstream == target && (tracking_branch.is_none() || *head == "*") {
+                tracking_branch = reference.strip_prefix("refs/heads/");
+            }
+        }
+        if !target_exists {
+            return Err(format!("找不到远端分支 {branch}，请先获取远端更新"));
+        }
+        if let Some(name) = tracking_branch {
+            run_git_nohooks(&path, &["switch", "--no-guess", "--", name])?;
+            return Ok(name.to_owned());
+        }
+        // Git derives the local name from the remote's fetch refspec and
+        // refuses to overwrite a local branch already using that name.
+        run_git_nohooks(&path, &["checkout", "-l", "--track", &target, "--"])?;
+        Ok(run_git(&path, &["branch", "--show-current"])?.trim_end().to_owned())
+    })).await
 }
 
 /// Git's canonical empty-tree object id, used as the merge base when a commit

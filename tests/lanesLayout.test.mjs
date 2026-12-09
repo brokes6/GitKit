@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildStackModel } from "../src/lanes/stackModel.ts";
+import { buildStackModel, remoteLaneId } from "../src/lanes/stackModel.ts";
 import { buildLaneViews, laneLinks, selectLaneIds } from "../src/lanes/laneLayout.ts";
 
 const c = (hash, parents = [], minutesAgo = 0) => ({
@@ -32,6 +32,21 @@ test("a trunk-based current branch gets the trunk as its parent lane", () => {
   const picks = selectLaneIds(model, { count: 4, current: "fix" });
   assert.deepEqual(picks.slice(0, 2), [{ id: "fix", role: "current" }, { id: "main", role: "parent" }]);
   assert.deepEqual(picks.slice(2).map((p) => p.id), ["ui", "feat"]);
+});
+
+test("explicitly showing a remote reads its tip and keeps a same-named local lane distinct", () => {
+  const name = "origin/topic";
+  const remote = remoteLaneId(name);
+  const model = buildStackModel([b("main", "m3"), b(name, "f2"), b(name, "x1", { isRemote: true })], commits);
+  assert.ok(!selectLaneIds(model, { count: 4, current: "main" }).some(pick => pick.id === remote));
+
+  const picks = selectLaneIds(model, { count: 4, current: "main", pins: { 2: remote } });
+  const views = buildLaneViews(model, picks);
+  assert.equal(views.find(view => view.id === name).branch.head, "f2");
+  const preview = views.find(view => view.id === remote);
+  assert.deepEqual(preview.rows.map(commit => commit.hash), ["x1", "m3", "m2", "m1"]);
+  assert.equal(preview.branch.name, name);
+  assert.ok(preview.branch.isRemote);
 });
 
 test("on the trunk, the other three lanes are the most recent branches; ones sitting on a trunk commit go last", () => {

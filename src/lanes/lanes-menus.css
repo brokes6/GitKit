@@ -51,7 +51,8 @@
 }
 .lk-tree-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lk-tree-count { color: var(--lk-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.lk-tree-folder { color: var(--lk-sec); font-weight: 650; }
+.lk-tree-synced { display: flex; flex-shrink: 0; color: var(--lk-green); }
+.lk-tree-folder { color: var(--lk-sec); font-weight: 650; padding-inline-start: calc(10px + var(--lk-folder-depth, 0) * 14px); }
 .lk-tree-folder > svg { flex-shrink: 0; }
 .lk-tree-folder-chevron { color: var(--lk-muted); transition: transform 180ms var(--lk-ease); }
 .lk-tree-folder[aria-expanded="true"] .lk-tree-folder-chevron { transform: rotate(90deg); }

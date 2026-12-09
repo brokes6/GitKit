@@ -8,6 +8,7 @@
 // A user pin (picked from a lane's capsule or the dock tree) replaces the role
 // choice at that position until the checked-out branch changes.
 
+import { firstParentChain } from "./stackModel.ts";
 import type { LaneBranch, LaneCommit, MergeRecord, StackModel } from "./stackModel";
 import type { SlotRule } from "./settings";
 
@@ -25,7 +26,7 @@ export interface LaneFork {
 }
 
 export interface LaneView {
-  /** Branch name; also the lane's identity. */
+  /** Lane identity, distinct for a local branch and a remote ref with the same name. */
   id: string;
   role: LaneRole;
   branch: LaneBranch;
@@ -102,7 +103,7 @@ export function selectLaneIds(model: StackModel, { count, current, pins = {}, to
 
   for (const [at, id] of Object.entries(pins)) {
     const i = Number(at);
-    if (i >= 0 && i < count && exists(id) && !used.has(id)) place(i, id, "pinned");
+    if (i >= 0 && i < count && (exists(id) || model.remoteBranches.has(id)) && !used.has(id)) place(i, id, "pinned");
   }
   // A rule targets its own lane; if a pin holds it, the branch takes the first free lane.
   const fill = (at: number, id: string | undefined, role: LaneRole) => {
@@ -143,6 +144,14 @@ export function selectLaneIds(model: StackModel, { count, current, pins = {}, to
 }
 
 export function laneView(model: StackModel, id: string, role: LaneRole, minTrunkHashes: string[] = []): LaneView {
+  const remote = model.remoteBranches.get(id);
+  if (remote) {
+    const history = firstParentChain(remote.head, model.commitsByHash, model.commitsByHash.size);
+    return {
+      id, role, branch: remote, isTrunk: false, rows: history.slice(0, LANE_ROW_CAP),
+      hidden: Math.max(0, history.length - LANE_ROW_CAP), fork: null, empty: false, merged: false, longLived: false, flow: [],
+    };
+  }
   if (id === model.trunk) {
     // Show enough trunk history to reach the deepest fork point on screen.
     const index = new Map(model.trunkCommits.map((c, i) => [c.hash, i]));

@@ -110,7 +110,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     viewMemo.current = { model, byId: new Map(next.map((v) => [v.id, v])) };
     return next;
   }, [model, count, current, pins, touched, slotRules, includeMerged]);
-  const links = useMemo(() => model ? laneLinks(views, model) : [], [views, model]);
+  const links = useMemo(() => model ? laneLinks(views.filter(view => !view.branch.isRemote), model) : [], [views, model]);
 
   // Slots keep a stable key per branch so lanes animate when positions shift;
   // lanes that leave stay mounted (with their last view) while they shrink away.
@@ -236,6 +236,10 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
   const showAnywhere = useEvent((branch: string) => {
     const visible = shown.find((s) => s.branch === branch);
     if (visible) { setFocus({ slotKey: visible.key, branch }); return; }
+    if (!settings.openAt && shown.length < count && model?.remoteBranches.has(branch)) {
+      pinAt(shown.length, branch);
+      return;
+    }
     // Settings → 分支区域 → 新打开的分支: a 1-based lane, or 0 for the last one.
     const last = Math.max(0, Math.min(count, Math.max(shown.length, 1)) - 1);
     pinAt(settings.openAt > 0 ? Math.min(settings.openAt - 1, last) : last, branch);
@@ -475,7 +479,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
       const commit = views.find((v) => v.id === target.lane)?.rows.find((c) => c.hash === target.hash)
         ?? model.trunkCommits.find((c) => c.hash === target.hash);
       items.push({ label: tx("查看提交详情"), icon: <FileText size={14} />, onClick: () => props.onOpenCommit(target.hash) });
-      if (commit) items.push({
+      if (commit && !model.remoteBranches.has(target.lane)) items.push({
         label: tx("从这个提交新建分支…"), icon: <GitBranchPlus size={14} />,
         onClick: () => setCreate({ base: target.lane, commit: { hash: commit.hash, short: commit.short, message: commit.message } }),
       });
@@ -484,15 +488,23 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     } else {
       const { branch, slotKey } = target;
       const view = views.find((v) => v.id === branch);
-      if (branch !== current) items.push({ label: tx("切换到此分支"), icon: <ArrowRightLeft size={14} />, onClick: () => props.onCheckout(branch) });
-      items.push({ label: tf("基于 {0} 新建分支…", branch), icon: <GitBranchPlus size={14} />, onClick: () => setCreate({ base: branch, slotKey }) });
-      if (props.onCreateRequest && view && !view.isTrunk) {
-        items.push({ label: props.createRequestLabel ?? tx("创建合并请求"), icon: <GitPullRequestArrow size={14} />,
-          onClick: () => props.onCreateRequest?.(branch) });
+      if (!view) return;
+      if (view.branch.isRemote) {
+        if (props.onCheckoutRemote && view.branch.name !== currentBranch?.upstream) {
+          items.push({ label: tx("切换到此分支"), icon: <ArrowRightLeft size={14} />, onClick: () => props.onCheckoutRemote?.(view.branch.name) });
+        }
+      } else {
+        if (branch !== current) items.push({ label: tx("切换到此分支"), icon: <ArrowRightLeft size={14} />, onClick: () => props.onCheckout(branch) });
+        items.push({ label: tf("基于 {0} 新建分支…", branch), icon: <GitBranchPlus size={14} />, onClick: () => setCreate({ base: branch, slotKey }) });
+        if (props.onCreateRequest && !view.isTrunk) {
+          items.push({ label: props.createRequestLabel ?? tx("创建合并请求"), icon: <GitPullRequestArrow size={14} />,
+            onClick: () => props.onCreateRequest?.(branch) });
+        }
+        const host = props.branchMenu?.(branch) ?? [];
+        if (host.length) items.push("sep", ...host);
       }
-      const host = props.branchMenu?.(branch) ?? [];
-      if (host.length) items.push("sep", ...host);
     }
+    if (!items.length) return;
     const anchor = event.currentTarget as HTMLElement;
     const marked = target.kind === "commit" ? anchor : anchor.closest<HTMLElement>(".lk-lane")?.querySelector<HTMLElement>(".lk-card") ?? null;
     const row = target.kind === "commit" ? anchor.getBoundingClientRect() : null;
@@ -501,7 +513,10 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
   });
 
   const onCreateFrom = useEvent((slotKey: number, branch: string) => setCreate({ base: branch, slotKey }));
-  const onCheckout = useEvent((branch: string) => props.onCheckout(branch));
+  const onCheckout = useEvent((branch: string, remote?: boolean) => {
+    if (remote) props.onCheckoutRemote?.(branch);
+    else props.onCheckout(branch);
+  });
   const onOpenChanges = useEvent((file?: string) => props.onOpenChanges(file));
   const onOpenCommit = useEvent((hash: string) => {
     closePreview();
@@ -550,11 +565,12 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     }
   };
 
-  const defaultBase = focus?.branch ?? current ?? model?.trunk ?? "main";
+  const focusedBase = focus && (focus.branch === model?.trunk || model?.nodes.has(focus.branch)) ? focus.branch : undefined;
+  const defaultBase = focusedBase ?? current ?? model?.trunk ?? "main";
   const linkVersion = `${slots.map((s) => s.branch).join("|")}:${count}:${drag ? "d" : ""}`;
 
   return (
-    <LaneColorsProvider path={path} branches={branches} visible={views.map((view) => view.id)}>
+    <LaneColorsProvider path={path} branches={branches} visible={views.map((view) => view.branch.name)}>
     <div className="lk-root" data-theme={theme} style={tokens} data-request-drag={requestDrag ? true : undefined}>
       <WorkspaceBackground ref={pixelRef} />
       <style ref={hoverStyle} />
@@ -586,8 +602,8 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
                   previewHash={previewCommit && slot.key === preview?.slot.key ? previewCommit.hash : undefined}
                   current={current} working={isCurrent ? working : EMPTY_WORKING} changes={isCurrent ? changes : 0}
                   request={props.requests?.[view.id]}
-                  createRequestLabel={props.onCreateRequest && !view.isTrunk ? props.createRequestLabel : undefined}
-                  requestDrag={props.onDropRequest ? view.branch.upstream ? "ready" : "unpushed" : undefined}
+                  createRequestLabel={props.onCreateRequest && !view.isTrunk && !view.branch.isRemote ? props.createRequestLabel : undefined}
+                  requestDrag={props.onDropRequest && !view.branch.isRemote ? view.branch.upstream ? "ready" : "unpushed" : undefined}
                   handlers={handlers} />
               </div>;
             })}

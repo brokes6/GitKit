@@ -114,6 +114,7 @@ pub fn run() {
             git::git_discard_all,
             git::check_deps,
             git::git_checkout,
+            git::git_checkout_remote,
             git::git_stash_push,
             git::git_stash_list,
             git::git_stash_apply,

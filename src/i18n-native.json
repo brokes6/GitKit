@@ -120,6 +120,7 @@
   "分支名称不能为空": "The branch name cannot be empty.",
   "该目录不是一个 Git 仓库": "This directory is not a Git repository.",
   "更新本地分支": "Updating local branches",
+  "找不到远端分支 {0}，请先获取远端更新": "Remote branch {0} could not be found. Fetch remote updates and try again.",
   "工作区事件包含无效路径": "The working tree event contains an invalid path.",
   "工作树路径不能为空": "The worktree path cannot be empty.",
   "还没有打开任何项目": "No projects are open.",

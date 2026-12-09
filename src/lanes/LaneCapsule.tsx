@@ -8,8 +8,8 @@ import { usePresence } from "./usePresence";
 import { tf, tx } from "../i18n";
 
 /** The pill at the top of a lane; opens the branch tree to pick what the lane shows. */
-export const LaneCapsule = memo(function LaneCapsule({ model, branch, role, index, laneIndex, current, onPick }: {
-  model: StackModel; branch: string; role: LaneRole; index: number; laneIndex: (branch: string) => number;
+export const LaneCapsule = memo(function LaneCapsule({ model, branch, branchName, role, index, laneIndex, current, onPick }: {
+  model: StackModel; branch: string; branchName: string; role: LaneRole; index: number; laneIndex: (branch: string) => number;
   current?: string; onPick: (branch: string) => void;
 }) {
   const [menu, setMenu] = useState(false);
@@ -31,7 +31,7 @@ export const LaneCapsule = memo(function LaneCapsule({ model, branch, role, inde
 
   return <div className="lk-capsule-wrap" ref={capsuleRef}>
       <button type="button" ref={trigger} className="lk-capsule" data-role={role} data-current={isCurrent || undefined}
-        aria-expanded={menu} aria-label={tf("第 {0} 个卡片：{1}，更换显示的分支", index + 1, `${detail} · ${branch}`)}
+        aria-expanded={menu} aria-label={tf("第 {0} 个卡片：{1}，更换显示的分支", index + 1, `${detail} · ${branchName}`)}
         title={detail} onClick={() => setMenu((v) => !v)}>
         <span className="lk-capsule-index">{index + 1}</span>
         <span className="lk-capsule-name">{label}</span>
