@@ -1,4 +1,5 @@
 import { BranchSelect } from "./BranchSelect";
+import { FileTree, type FileTreeButtonProps } from "./FileTree";
 import { tf, tx, translateNativeMessage, getLanguage, getCurrentLanguage, setCurrentLanguage } from "./i18n";
 import type { Language } from "./i18n";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, useDeferredValue, useTransition, createContext, useContext, Fragment, memo, useSyncExternalStore } from "react";
@@ -1094,7 +1095,7 @@ function CodeDiffSurface({ source, filePath, diff, additions, deletions, statusL
 
 // Shared body for commit- and stash-detail panes: a file list on the left and
 // the selected file's diff on the right. The header above it differs per caller.
-function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpand, repoPath, sourceKey, compact = false, onTrace, loading = false, emptyHint = tx("无文件更改"), lineComments }: {
+function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpand, repoPath, sourceKey, fileList = "detailed", onTrace, loading = false, emptyHint = tx("无文件更改"), lineComments }: {
   files: CommitFile[]; selectedFile: CommitFile | null;
   onFileSelect: (f: CommitFile | null) => void;
   onRevealFile?: (f: CommitFile) => void;
@@ -1102,22 +1103,25 @@ function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpan
   repoPath: string; sourceKey: string | number;
   emptyHint?: string;
   loading?: boolean;
-  compact?: boolean; onTrace?: () => void;
+  fileList?: "detailed" | "compact" | "tree"; onTrace?: () => void;
   lineComments?: MrLineCommentActions;
 }) {
   const t = useTheme();
-  const fss = (s: CommitFile["status"]) => ({
+  const compact = fileList !== "detailed";
+  const statusStyles = {
     added:    { label: "A", color: t.green },
     modified: { label: "M", color: t.amber },
     deleted:  { label: "D", color: t.red },
     renamed:  { label: "R", color: "#60a5fa" },
-  })[s];
+  };
+  const renderStatus = (file: CommitFile) => <span className="text-[12px] font-mono font-bold w-3 text-center flex-shrink-0"
+    data-lk-file-status={file.status} style={{ color: statusStyles[file.status].color }}>{statusStyles[file.status].label}</span>;
   return (
     <div className="lk-drawer-file-diff flex flex-1 overflow-hidden" aria-busy={loading || undefined}>
       {/* File list */}
-      <div className="lk-drawer-files w-[225px] flex-shrink-0 overflow-y-auto"
+      <div className={`${fileList === "tree" ? "lk-commit-tree-pane" : "lk-drawer-files w-[225px]"} flex-shrink-0 overflow-y-auto`}
         style={{ borderRight: `0.5px solid ${t.border}` }}>
-        <div className="py-2">
+        <div className={fileList === "tree" ? undefined : "py-2"}>
           {loading ? <div role="status" aria-label={tx("正在读取差异…")}>
             {Array.from({ length: 6 }, (_, index) => <div key={index} className="flex items-center gap-2 px-4 py-3">
               <Skeleton width={12} height={12} color={t.rowHover} />
@@ -1131,8 +1135,12 @@ function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpan
               <GitMerge size={22} className="mx-auto mb-2 opacity-20" style={{ color: t.textMuted }} />
               <p className="text-xs" style={{ color: t.textFaint }}>{emptyHint}</p>
             </div>
+          ) : fileList === "tree" ? (
+            <FileTree key={diffSource(repoPath, sourceKey, "")} files={files} selectedPath={selectedFile?.path}
+              label={tx("更改的文件")} onSelect={onFileSelect} renderFile={(file, name, button) => <button {...button}>
+                <span aria-hidden="true" />{renderStatus(file)}<span className="lk-file-tree-name">{name}</span>
+              </button>} />
           ) : files.map((file) => {
-            const st = fss(file.status);
             const isSel = selectedFile?.path === file.path;
             const parts = file.path.split("/"), name = parts.pop()!;
             return (
@@ -1144,7 +1152,7 @@ function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpan
                 onMouseLeave={(e) => { if (!isSel) e.currentTarget.style.background = "transparent"; }}>
                 <button onClick={() => onFileSelect(isSel ? null : file)}
                   className="w-full flex items-center gap-2 px-3 py-2 text-left cursor-pointer">
-                  <span className="text-[12px] font-mono font-bold w-3 text-center flex-shrink-0" data-lk-file-status={file.status} style={{ color: st.color }}>{st.label}</span>
+                  {renderStatus(file)}
                   <div className="lk-drawer-file-label flex flex-col min-w-0 flex-1">
                     <span className="text-[13px] font-semibold truncate" title={file.path} style={{ color: isSel ? t.accentFg : t.text }}>{name}</span>
                     {parts.length > 0 && <span className="text-[11px] truncate" style={{ color: t.textMuted }}>{parts.join("/")}</span>}
@@ -1180,7 +1188,7 @@ function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpan
         <CodeDiffSurface key={sourceKey} source={diffSource(repoPath, sourceKey, selectedFile.path)} filePath={selectedFile.path}
           files={files} onFileSelect={onFileSelect}
           diff={selectedFile.diff} additions={selectedFile.additions} deletions={selectedFile.deletions}
-          statusLabel={fss(selectedFile.status).label} statusColor={fss(selectedFile.status).color}
+          statusLabel={statusStyles[selectedFile.status].label} statusColor={statusStyles[selectedFile.status].color}
           loading={!!repoPath && selectedFile.diff === undefined && !selectedFile.diffError}
           diffError={selectedFile.diffError} diffNotice={selectedFile.diffNotice} onExpand={onExpand} onTrace={onTrace} lineComments={lineComments}
           fileActions={compact ? [
@@ -1302,7 +1310,7 @@ function CommitDetail({ commit, selectedFile, onFileSelect, onRevealFile, onExpa
       )}
       <FileDiffView files={commit.files} selectedFile={selectedFile}
         onFileSelect={onFileSelect} onRevealFile={onRevealFile} onExpand={onExpand}
-        compact onTrace={onTrace}
+        fileList="tree" onTrace={onTrace}
         repoPath={repoPath} sourceKey={commit.fullHash}
         loading={filesLoading}
         emptyHint={commit.parents.length > 1 ? tx("合并提交，无直接更改") : undefined} />
@@ -1637,36 +1645,33 @@ function StashDetail({ stash, files, selectedFile, onFileSelect, onExpand, onApp
 
 // ─── WorkingFileRow ───────────────────────────────────────────────────────────
 
-function WorkingFileRow({ file, selected, disabled, onSelect, onStage, onUnstage, onDiscard, onIgnore }: {
-  file: WorkingFile; selected: boolean; onSelect: () => void;
-  disabled?: boolean;
+function WorkingFileRow({ file, name, button, disabled, onToggleStage, onDiscard, onIgnore }: {
+  file: WorkingFile; name: string; button: FileTreeButtonProps; disabled: boolean;
   onIgnore?: (event: React.MouseEvent) => void;
-  onStage?: () => void; onUnstage?: () => void; onDiscard?: () => void;
+  onToggleStage: () => void; onDiscard?: () => void;
 }) {
   const statusLabel = { modified: "M", added: "A", deleted: "D", untracked: "?", renamed: "R", conflicted: "!" }[file.status];
-  const parts = file.path.split("/"), name = parts.pop()!;
   const discardLabel = file.status === "untracked" ? tx("删除此未跟踪文件") : tx("丢弃此文件的更改");
-  return <div className="lk-work-file" data-lk-selected={selected || undefined}
+  const stageLabel = file.staged ? tx("取消暂存此文件") : tx("暂存此文件");
+  return <div className="lk-work-file" data-lk-selected={button["aria-selected"] || undefined}
     onContextMenu={disabled ? undefined : onIgnore}>
-    <button type="button" className="lk-work-file-select" aria-pressed={selected} title={file.path} onClick={onSelect}>
+    <button {...button} className={`${button.className} lk-work-file-select`}>
+      <span aria-hidden="true" />
       <span className="lk-work-file-status" data-lk-file-status={file.status}>{statusLabel}</span>
       <span className="lk-work-file-text">
-        <strong>{name}</strong>
-        {parts.length > 0 && <span className="lk-work-file-path">{parts.join("/")}</span>}
+        <span className="lk-file-tree-name">{name}</span>
         {file.hasStaged && file.hasUnstaged && <span className="lk-work-file-partial">
           {file.staged ? tx("还有未暂存改动") : tx("部分改动已暂存")}
         </span>}
       </span>
     </button>
     <div className="lk-work-file-actions">
-      {onIgnore && <button type="button" disabled={disabled} title={tx("在此仓库忽略")} aria-label={tx("在此仓库忽略")}
+      {onIgnore && <button type="button" tabIndex={button.tabIndex} disabled={disabled} title={tx("在此仓库忽略")} aria-label={tx("在此仓库忽略")}
         onClick={onIgnore}><EyeOff size={13} /></button>}
-      {onDiscard && <button type="button" disabled={disabled} title={discardLabel} aria-label={discardLabel}
+      {onDiscard && <button type="button" tabIndex={button.tabIndex} disabled={disabled} title={discardLabel} aria-label={discardLabel}
         data-lk-destructive onClick={onDiscard}><RotateCcw size={13} /></button>}
-      {onStage && <button type="button" disabled={disabled} title={tx("暂存此文件")} aria-label={tx("暂存此文件")}
-        onClick={onStage}><Plus size={15} /></button>}
-      {onUnstage && <button type="button" disabled={disabled} title={tx("取消暂存此文件")} aria-label={tx("取消暂存此文件")}
-        onClick={onUnstage}><Minus size={15} /></button>}
+      <button type="button" tabIndex={button.tabIndex} disabled={disabled} title={stageLabel} aria-label={stageLabel}
+        onClick={onToggleStage}>{file.staged ? <Minus size={14} /> : <Plus size={14} />}</button>
     </div>
   </div>;
 }
@@ -1681,6 +1686,24 @@ function ChangesSectionHeader({ label, count, action, onAction, disabled }: {
     {count > 0 && <button type="button" disabled={disabled} onClick={onAction}>{action}</button>}
   </div>;
 }
+
+const WorkspaceFileTree = memo(function WorkspaceFileTree({ files, staged, selectedPath, onSelect, disabled,
+  onToggleStage, onIgnore, onDiscard, protectedPaths }: {
+  files: WorkingFile[]; staged: boolean; selectedPath?: string; disabled: boolean;
+  onSelect: (file: WorkingFile | null) => void; onToggleStage: (paths: string[]) => Promise<void>;
+  onIgnore?: (event: React.MouseEvent, path: string) => void;
+  onDiscard?: (path: string) => void; protectedPaths?: ReadonlySet<string>;
+}) {
+  const label = staged ? tx("已暂存") : tx("未暂存");
+  return <section><FileTree files={files} selectedPath={selectedPath} onSelect={onSelect} label={label}
+    renderFile={(file, name, button) => <WorkingFileRow file={file} name={name} button={button} disabled={disabled}
+      onToggleStage={() => { void onToggleStage([file.path]); }}
+      onIgnore={onIgnore && file.status === "untracked" ? event => onIgnore(event, file.path) : undefined}
+      onDiscard={onDiscard && !(file.hasStaged && protectedPaths?.has(file.path)) ? () => onDiscard(file.path) : undefined} />}>
+    <ChangesSectionHeader label={label} count={files.length} action={staged ? tx("全部取消暂存") : tx("全部暂存")}
+      onAction={() => { void onToggleStage(files.map(file => file.path)); }} disabled={disabled} />
+  </FileTree></section>;
+});
 
 function ChangesPanel({ files, selectedFile, onFileSelect, currentBranch, onStage, onUnstage, busy, operationMessage, unavailable,
   identities, defaultIdentityId, projectKey, onCommit, onConfigureIdentity, onIgnore, onDiscard, onDiscardAll }: {
@@ -1722,14 +1745,13 @@ function ChangesPanel({ files, selectedFile, onFileSelect, currentBranch, onStag
   const chooseIdentity = (id: string) => { setIdentityId(id); saveProjectIdentity(projectKey, id); };
   const identity = identities.find((i) => i.id === identityId) ?? null;
 
-  const staged   = files.filter((f) => f.staged);
-  const unstaged = files.filter((f) => !f.staged);
+  const staged = useMemo(() => files.filter(file => file.staged), [files]);
+  const unstaged = useMemo(() => files.filter(file => !file.staged), [files]);
+  const protectedPaths = useMemo(() => new Set(staged.filter(file => file.status === "added" || file.status === "renamed")
+    .map(file => file.path)), [staged]);
   const locked = busy || committing;
   const needsIdentity = identities.length === 0;
   const commitDisabled = locked || (!needsIdentity && (!commitMsg.trim() || staged.length === 0));
-  const stageAll = () => { void onStage(unstaged.map((file) => file.path)); };
-  const unstageAll = () => { void onUnstage(staged.map((file) => file.path)); };
-  const isSelected = (file: WorkingFile) => !!selectedFile && workingFileKey(selectedFile) === workingFileKey(file);
   const handleCommit = async () => {
     if (locked || operationMessage) return;
     if (needsIdentity) { onConfigureIdentity(); return; }
@@ -1778,23 +1800,11 @@ function ChangesPanel({ files, selectedFile, onFileSelect, currentBranch, onStag
   }
   return <aside className="lk-work-sidebar" aria-label={tx("工作区改动")}>
     <div className="lk-work-groups">
-      <section>
-        <ChangesSectionHeader label={tx("未暂存")} count={unstaged.length} action={tx("全部暂存")} onAction={stageAll} disabled={locked} />
-        {unstaged.map(f => (
-          <WorkingFileRow key={workingFileKey(f)} file={f} disabled={locked} selected={isSelected(f)}
-            onSelect={() => onFileSelect(isSelected(f) ? null : f)}
-            onIgnore={f.status === "untracked" ? event => onIgnore(event, f.path) : undefined}
-            onStage={() => { void onStage([f.path]); }}
-            onDiscard={operationMessage || (f.hasStaged && staged.some(row => row.path === f.path && (row.status === "added" || row.status === "renamed"))) ? undefined : () => onDiscard(f.path)} />
-        ))}
-      </section>
-      <section>
-        <ChangesSectionHeader label={tx("已暂存")} count={staged.length} action={tx("全部取消暂存")} onAction={unstageAll} disabled={locked} />
-        {staged.map(f => (
-          <WorkingFileRow key={workingFileKey(f)} file={f} disabled={locked} selected={isSelected(f)}
-            onSelect={() => onFileSelect(isSelected(f) ? null : f)} onUnstage={() => { void onUnstage([f.path]); }} />
-        ))}
-      </section>
+      <WorkspaceFileTree key={`unstaged:${projectKey}`} files={unstaged} staged={false} disabled={locked}
+        selectedPath={selectedFile?.staged === false ? selectedFile.path : undefined} onSelect={onFileSelect}
+        onToggleStage={onStage} onIgnore={onIgnore} onDiscard={operationMessage ? undefined : onDiscard} protectedPaths={protectedPaths} />
+      <WorkspaceFileTree key={`staged:${projectKey}`} files={staged} staged disabled={locked}
+        selectedPath={selectedFile?.staged ? selectedFile.path : undefined} onSelect={onFileSelect} onToggleStage={onUnstage} />
       {!operationMessage && <button className="lk-work-reset" type="button" disabled={locked} onClick={onDiscardAll}
         data-lk-destructive title={tx("丢弃工作区的所有更改（reset --hard + clean）")}>
         <RotateCcw size={12} aria-hidden="true" />{tx("重置工作区…")}
@@ -7410,7 +7420,7 @@ export default function App() {
               onBackList={mr.backList} onBackWorkspace={mr.backWorkspace} onTabChange={mr.onTabChange}
               onCreateDiffComment={mr.createDiffComment} onParticipantCandidates={mr.participantCandidates} onUpdateParticipants={mr.updateParticipants}
               renderDiff={(files, selected, onSelect, sourceKey, lineComments) => <FileDiffView files={files} selectedFile={selected}
-                onFileSelect={onSelect} repoPath="" sourceKey={sourceKey} compact lineComments={lineComments} />} /> : null;
+                onFileSelect={onSelect} repoPath="" sourceKey={sourceKey} fileList="compact" lineComments={lineComments} />} /> : null;
 
   const canMutateBranches = dataReady && hasHead && !switching && operationKnown && !activeRepoOperation;
   const createLaneBranch = async (name: string, base: string) => {

@@ -7,9 +7,10 @@ import ts from 'typescript';
 
 const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('App.tsx', appSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const functions = ast.statements.filter(node => ts.isFunctionDeclaration(node)
-  && ['ChangesSectionHeader', 'ChangesPanel'].includes(node.name?.text));
-assert.ok(functions.some(node => node.name.text === 'ChangesPanel'));
+const functions = ast.statements.filter(node =>
+  (ts.isFunctionDeclaration(node) && ['ChangesSectionHeader', 'ChangesPanel'].includes(node.name?.text)) ||
+  (ts.isVariableStatement(node) && node.declarationList.declarations.some(decl => decl.name.text === 'WorkspaceFileTree')));
+assert.ok(functions.some(node => node.name?.text === 'ChangesPanel'));
 const source = ts.transpileModule(functions.map(node => node.getText(ast)).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.React },
 }).outputText;
@@ -19,8 +20,16 @@ const files = [
   { path: 'partial.ts', staged: false, status: 'modified', hasStaged: true },
   { path: 'new.ts', staged: false, status: 'untracked' },
 ];
+// Inspect the panel's header and file actions with every folder open.
+function FileTree({ files, children, renderFile }) {
+  return React.createElement(React.Fragment, null, children, ...files.map(file =>
+    renderFile(file, file.path.split('/').at(-1), {})));
+}
 function descendants(element) {
   if (!React.isValidElement(element)) return [];
+  if (element.type === FileTree || element.type?.name === 'WorkspaceFileTree') {
+    return [element, ...descendants(element.type(element.props))];
+  }
   return [element, ...React.Children.toArray(element.props.children).flatMap(descendants)];
 }
 const header = (tree, action) => descendants(tree).find(node => node.props.action === action);
@@ -41,6 +50,7 @@ function harness(extra = {}) {
     useTheme: () => ({}), useEffect() {}, loadCommitDraft: () => draft,
     saveCommitDraft: (_, value) => { draft = value; }, resolveIdentityId: () => 'author',
     saveProjectIdentity() {}, workingFileKey: file => `${file.path}:${file.staged}`,
+    FileTree, memo: component => component, useMemo: read => read(),
     WorkingFileRow: () => null, Users: () => null, GitCommit: () => null,
     WorkspaceMessage: () => null, FolderCheck: () => null, AlertCircle: () => null,
     GitBranch: () => null, Pencil: () => null, ChevronDown: () => null, RotateCcw: () => null,
@@ -133,4 +143,24 @@ test('only untracked rows offer the repository ignore menu for their exact path'
   assert.deepEqual(rows.filter(row => row.props.onIgnore).map(row => row.props.file.path), ['new.ts']);
   rows.find(row => row.props.onIgnore).props.onIgnore({});
   assert.equal(opened, 'new.ts');
+});
+
+test('partial changes keep their index side, full path and discard protection in separate trees', () => {
+  const staged = { path: 'app/strings.xml', staged: true, status: 'added', hasStaged: true, hasUnstaged: true };
+  const partial = { ...staged, staged: false, status: 'modified' };
+  const other = { path: 'config/strings.xml', staged: false, status: 'modified' };
+  const discarded = [];
+  const panel = harness({ files: [staged, partial, other], selectedFile: partial, onDiscard: path => discarded.push(path) });
+  const nodes = descendants(panel.render());
+  const groups = nodes.filter(node => node.type === FileTree);
+  assert.deepEqual(groups.map(node => node.props.selectedPath), [partial.path, undefined]);
+  const rows = nodes.filter(node => node.props.file);
+  const rowFor = file => rows.find(node => node.props.file === file).props;
+  assert.equal(rowFor(partial).onDiscard, undefined);
+  rowFor(other).onDiscard();
+  rowFor(partial).onToggleStage();
+  rowFor(staged).onToggleStage();
+  assert.deepEqual(discarded, [other.path]);
+  assert.deepEqual(panel.stageCalls, [[partial.path]]);
+  assert.deepEqual(panel.unstageCalls, [[staged.path]]);
 });
