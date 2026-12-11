@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildStackModel, remoteLaneId } from "../src/lanes/stackModel.ts";
-import { buildLaneViews, laneLinks, selectLaneIds } from "../src/lanes/laneLayout.ts";
+import { buildLaneViews, laneLinks, selectLaneIds, touchesCommit } from "../src/lanes/laneLayout.ts";
 
 const c = (hash, parents = [], minutesAgo = 0) => ({
   hash, short: hash, message: hash, author: "T", initials: "T", color: "#000",
@@ -19,6 +19,14 @@ const branches = [
   b("main", "m3"), b("feat", "f2"), b("ui", "u1", { current: true }), b("fix", "x1"), b("old", "o1"), b("docs", "m3"),
 ];
 const model = buildStackModel(branches, commits);
+
+test("tracing a commit matches its lane as well as its hash", () => {
+  const merge = { from: { lane: "main", hash: "m1" }, to: { lane: "topic", hash: "f1" } };
+  assert.ok(touchesCommit(merge, "main", "m1"));
+  assert.ok(touchesCommit(merge, "topic", "f1"));
+  assert.equal(touchesCommit(merge, "copy", "f1"), false);
+  assert.equal(touchesCommit({ from: { lane: "topic", fork: true }, to: { dock: true } }, "topic", "f1"), false);
+});
 
 test("lanes: current, its parent, then the two most recent others", () => {
   const picks = selectLaneIds(model, { count: 4, current: "ui" });

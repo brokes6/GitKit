@@ -3,10 +3,11 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import { ArrowRight, FileText, GitBranchPlus, GitPullRequestArrow, ArrowRightLeft } from "lucide-react";
 import { LaneContextMenu } from "./LaneContextMenu";
 import { CommitPreview } from "./CommitPreview";
+import { DialogPresence } from "../DialogPresence";
 import { LaneColorsProvider, useBranchColor } from "./laneColors";
 import { toast } from "sonner";
 import { buildStackModel } from "./stackModel";
-import { buildLaneViews, laneLinks, selectLaneIds } from "./laneLayout";
+import { buildLaneViews, laneLinks, selectLaneIds, touchesCommit } from "./laneLayout";
 import type { LaneRole, LaneView } from "./laneLayout";
 import { Dock } from "./Dock";
 import { EmptyLane, Lane, StageMessage } from "./Lane";
@@ -205,6 +206,10 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
   const previewView = preview && shown.some((s) => s.key === preview.slot.key)
     ? views.find((view) => view.id === preview.slot.branch) : undefined;
   const previewCommit = previewView?.rows.find((commit) => commit.hash === preview?.hash);
+  const tracedLinks = useMemo(() => {
+    if (previewView && previewCommit) return links.filter(link => touchesCommit(link, previewView.id, previewCommit.hash));
+    return links.filter(link => "fork" in link.from && link.from.lane === focus?.branch);
+  }, [links, previewView, previewCommit, focus]);
   useLayoutEffect(() => {
     if (preview && !previewCommit) closePreview();
   }, [preview, previewCommit, closePreview]);
@@ -248,8 +253,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     setFocus((f) => f?.slotKey === slotKey && f.branch === branch ? f : { slotKey, branch });
   });
 
-  // Hover linking: the same branch lights up in every lane and its dashed links
-  // stand out. A CSS rule written straight into a <style> element — no re-render.
+  // Highlight the hovered branch without rerendering the commit lists.
   const hoverStyle = useRef<HTMLStyleElement>(null);
   const hovered = useRef<string | null>(null);
   const onHover = useEvent((branch: string | null) => {
@@ -258,7 +262,6 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     const sel = branch ? JSON.stringify(branch) : "";
     hoverStyle.current.textContent = branch
       ? `.lk-card[data-branch=${sel}]{border-color:color-mix(in srgb,var(--lk-branch) 22%,var(--lk-border))}`
-        + `.lk-link{opacity:.45}.lk-link[data-lanes~=${sel}]{opacity:1}`
       : "";
   });
 
@@ -460,7 +463,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
 
   // ── right-click menus: commit rows and lane branches ──
   const [menu, setMenu] = useState<{
-    x: number; y: number; items: LaneMenuItem[]; target: HTMLElement | null; avoid?: { top: number; bottom: number };
+    x: number; y: number; items: LaneMenuItem[]; target: HTMLElement | null; trigger?: HTMLButtonElement; avoid?: { top: number; bottom: number };
   } | null>(null);
   // Mark what the menu is about (the commit row, or the branch's card) while it's open.
   useEffect(() => {
@@ -474,6 +477,8 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     event.stopPropagation();
     closePreview();
     if (!model) return;
+    const trigger = event.type === "click" ? event.currentTarget as HTMLButtonElement : undefined;
+    if (trigger && menu?.trigger === trigger) { setMenu(null); return; }
     const items: LaneMenuItem[] = [];
     if (target.kind === "commit") {
       const commit = views.find((v) => v.id === target.lane)?.rows.find((c) => c.hash === target.hash)
@@ -496,7 +501,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
       } else {
         if (branch !== current) items.push({ label: tx("切换到此分支"), icon: <ArrowRightLeft size={14} />, onClick: () => props.onCheckout(branch) });
         items.push({ label: tf("基于 {0} 新建分支…", branch), icon: <GitBranchPlus size={14} />, onClick: () => setCreate({ base: branch, slotKey }) });
-        if (props.onCreateRequest && !view.isTrunk) {
+        if (props.onCreateRequest && !view.isTrunk && (!trigger || !props.requests?.[branch])) {
           items.push({ label: props.createRequestLabel ?? tx("创建合并请求"), icon: <GitPullRequestArrow size={14} />,
             onClick: () => props.onCreateRequest?.(branch) });
         }
@@ -507,8 +512,8 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     if (!items.length) return;
     const anchor = event.currentTarget as HTMLElement;
     const marked = target.kind === "commit" ? anchor : anchor.closest<HTMLElement>(".lk-lane")?.querySelector<HTMLElement>(".lk-card") ?? null;
-    const row = target.kind === "commit" ? anchor.getBoundingClientRect() : null;
-    setMenu({ x: event.clientX, y: event.clientY, items, target: marked,
+    const row = trigger || target.kind === "commit" ? anchor.getBoundingClientRect() : null;
+    setMenu({ x: trigger && row ? row.left : event.clientX, y: event.clientY, items, target: marked, trigger,
       avoid: row ? { top: row.top, bottom: row.bottom } : undefined });
   });
 
@@ -527,12 +532,11 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     setPreview((previous) => previous?.anchor === anchor ? null : { slot, hash, anchor, keyboard });
   });
   const onOpenRequest = useEvent((branch: string) => props.onOpenRequest?.(branch));
-  const onCreateRequest = useEvent((branch: string) => props.onCreateRequest?.(branch));
   const handlers = useMemo<LaneHandlers>(() => ({
     onPick, onCreateFrom, onCheckout, onOpenChanges, onOpenCommit, onPreviewCommit, onHover, onDragStart, onFocus, laneIndex,
-    onOpenRequest, onCreateRequest, onRevealMerge, onHoverCommit, onRequestDragStart, onContextMenu,
+    onOpenRequest, onRevealMerge, onHoverCommit, onRequestDragStart, onContextMenu,
   }), [onPick, onCreateFrom, onCheckout, onOpenChanges, onOpenCommit, onPreviewCommit, onHover, onDragStart, onFocus, laneIndex,
-    onOpenRequest, onCreateRequest, onRevealMerge, onHoverCommit, onRequestDragStart, onContextMenu]);
+    onOpenRequest, onRevealMerge, onHoverCommit, onRequestDragStart, onContextMenu]);
 
 
   const closeMenu = useCallback(() => setMenu(null), []);
@@ -602,7 +606,8 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
                   previewHash={previewCommit && slot.key === preview?.slot.key ? previewCommit.hash : undefined}
                   current={current} working={isCurrent ? working : EMPTY_WORKING} changes={isCurrent ? changes : 0}
                   request={props.requests?.[view.id]}
-                  createRequestLabel={props.onCreateRequest && !view.isTrunk && !view.branch.isRemote ? props.createRequestLabel : undefined}
+                  hasMoreActions={!view.branch.isRemote && (!isCurrent || !!props.branchMenu || !!props.onCreateRequest && !view.isTrunk && !props.requests?.[view.id])}
+                  menuOpen={menu?.trigger?.dataset.slotKey === String(slot.key)}
                   requestDrag={props.onDropRequest && !view.branch.isRemote ? view.branch.upstream ? "ready" : "unpushed" : undefined}
                   handlers={handlers} />
               </div>;
@@ -612,7 +617,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
                 <EmptyLane first={i === 0} onCreate={() => setCreate({ base: current ?? model.trunk })} trunk={model.trunk} />
               </div>)}
           </div>
-          {settings.showLinks && <LinkOverlay links={links} hostRef={stageRef} version={linkVersion} />}
+          {settings.showLinks && <LinkOverlay links={links} traced={tracedLinks} hostRef={stageRef} version={linkVersion} />}
         </>}
       </main>
 
@@ -620,10 +625,10 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
         existing={requestDrag.target !== null && props.requests?.[requestDrag.source]?.target === requestDrag.target} />}
 
       <LaneContextMenu menu={menu} onClose={closeMenu} />
-      {preview && previewView && previewCommit &&
+      <DialogPresence key={path}>{preview && previewView && previewCommit ?
         <CommitPreview key={`${preview.slot.key}:${preview.hash}`} anchor={preview.anchor} keyboard={preview.keyboard}
-          view={previewView} commit={previewCommit} request={props.requests?.[previewView.id]}
-          onClose={closePreview} onOpenCommit={onOpenCommit} />}
+          view={previewView} commit={previewCommit} relations={tracedLinks} request={props.requests?.[previewView.id]}
+          onClose={closePreview} onOpenCommit={onOpenCommit} /> : null}</DialogPresence>
 
       {/* The host's detail panel slides over the lanes, above the dock. */}
       <div className="lk-drawer-host">{props.drawer}</div>

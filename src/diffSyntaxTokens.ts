@@ -1,5 +1,14 @@
 export type SyntaxToken = { content: string; color?: string };
 
+export function fitsDiffSyntaxLimit(rows: readonly { text: string }[]) {
+  let size = 0;
+  for (const row of rows) {
+    size += row.text.length;
+    if (size > 300_000) return false;
+  }
+  return true;
+}
+
 export function compactSyntaxTokens(tokens: readonly SyntaxToken[], baseColor: string): SyntaxToken[] {
   const result: SyntaxToken[] = [];
   const base = baseColor.toLowerCase();

@@ -10,11 +10,14 @@ import type { ProjectStatusSummary } from "../projectOverview";
 import { useBranchColor } from "./laneColors";
 import { BranchPicker } from "./BranchPicker";
 import { BranchTree } from "./BranchTree";
+import { BranchName } from "./BranchName";
 import type { LaneBranch, StackModel } from "./stackModel";
 import type { CreateRequest, LanesWorkspaceProps } from "./types";
 import { useDismiss } from "./useDismiss";
 import { useLastValue, usePresence } from "./usePresence";
+import { useDockPanelMotion } from "./useDockPanelMotion";
 import { getCurrentLanguage, tf, tx } from "../i18n";
+import "./dock-motion.css";
 
 // ─── dock ───────────────────────────────────────────────────────────────────
 
@@ -42,9 +45,11 @@ export function Dock({ project, projects, model, demo, status, changes, current,
   const [menu, setMenu] = useState<DockMenu>(null);
   const ref = useRef<HTMLElement>(null);
   const hasModel = model !== null;
+  const hasMore = moreActions.length > 0;
+  const createOpen = !!create && hasModel;
   useLayoutEffect(() => {
-    if (!hasModel) setMenu(open => open === "tree" ? null : open);
-  }, [hasModel]);
+    setMenu(open => createOpen || (open === "tree" && !hasModel) || (open === "more" && !hasMore) ? null : open);
+  }, [hasModel, hasMore, createOpen]);
   const close = useCallback(() => setMenu(null), []);
   const menuTrigger = useRef<HTMLElement | null>(null);
   const createTrigger = useRef<HTMLButtonElement>(null);
@@ -60,8 +65,8 @@ export function Dock({ project, projects, model, demo, status, changes, current,
   const more = usePresence(menu === "more", moreRef);
   // The parent closes the create popover by clearing `create`; keep the last one for its exit.
   const createRef = useRef<HTMLDivElement>(null);
-  const createOpen = !!create && !!model;
   const createPresence = usePresence(createOpen, createRef);
+  useDockPanelMotion(ref, createOpen ? "create" : menu, menuTrigger, createTrigger);
   const shownCreate = useLastValue(createOpen ? create : null);
   const shownModel = useLastValue(createOpen ? model : null);
   const inboxLabel = tx("审阅收件箱");
@@ -98,9 +103,9 @@ export function Dock({ project, projects, model, demo, status, changes, current,
 
   return <div className="lk-dock-wrap" data-more-open={more.mounted || undefined}>
     <nav className="lk-dock" ref={ref} aria-label={tx("主导航")}>
-      <Segment open={menu === "project"} onClick={e => toggle("project", e.currentTarget)} label={repoLabel}
+      <Segment panel="project" open={menu === "project"} onClick={e => toggle("project", e.currentTarget)} label={repoLabel}
         icon={<span className="lk-repo-icon"><FolderGit2 size={15} aria-hidden="true" /></span>}
-        value={repoName} className="lk-seg-repo">
+        value={repoName} valueKey={repoName} className="lk-seg-repo">
         <div className="lk-menu">
           <div className="lk-tree-title">{tx("切换仓库")}</div>
           <ProjectRows projects={projects} activePath={project?.path} activeCount={status === "ready" ? changes : null}
@@ -118,9 +123,9 @@ export function Dock({ project, projects, model, demo, status, changes, current,
         </div>
       </Segment>
 
-      <Segment open={!!model && menu === "tree"} disabled={!model} onClick={e => toggle("tree", e.currentTarget)} label={tx("当前分支")}
+      <Segment panel="tree" open={!!model && menu === "tree"} disabled={!model} onClick={e => toggle("tree", e.currentTarget)} label={tx("当前分支")} valueKey={current?.name}
         value={<span className="lk-seg-branch" style={current ? { "--lk-branch": branchColor(current.name) } as CSSProperties : undefined}>
-          {current && <span className="lk-dot" aria-hidden="true" />}<span>{current?.name ?? "—"}</span></span>}>
+          {current && <span className="lk-dot" aria-hidden="true" />}<BranchName name={current?.name ?? "—"} /></span>}>
         {model && <div className="lk-menu lk-menu-wide">
           <BranchTree key={project?.path} model={model} laneIndex={laneIndex} current={current?.name} title={tx("单击查看 · 双击切换")}
             checkout={{
@@ -136,7 +141,7 @@ export function Dock({ project, projects, model, demo, status, changes, current,
       </Segment>
 
       <Segment disabled={status !== "ready"} label={tx("工作区")} onClick={() => { setMenu(null); onOpenChanges(); }} open={changesOpen} className="lk-seg-changes-toggle" chevron={<ChevronRight size={13} className="lk-seg-chevron" aria-hidden="true" />}
-        value={<span data-dirty={changes > 0 || undefined} className="lk-seg-changes">{changesLabel}</span>} />
+        valueKey={changesLabel} value={<span data-dirty={changes > 0 || undefined} className="lk-seg-changes">{changesLabel}</span>} />
 
       {inbox && <div className="lk-seg-wrap lk-dock-inbox">
         <button type="button" className="lk-seg" ref={(el) => { inbox.anchorRef.current = el; }}
@@ -145,7 +150,7 @@ export function Dock({ project, projects, model, demo, status, changes, current,
           title={inboxStatus} onClick={() => { close(); inbox.onToggle(); }}>
           <span className="lk-seg-text">
             <span className="lk-seg-label">{inboxLabel}</span>
-            <span className="lk-seg-value"><span>{inboxStatus}</span></span>
+            <span className="lk-seg-value" key={inboxStatus}><span>{inboxStatus}</span></span>
           </span>
           {inbox.unread > 0 && <span className="lk-dock-inbox-badge" aria-hidden="true">
             {inbox.unread}
@@ -159,17 +164,19 @@ export function Dock({ project, projects, model, demo, status, changes, current,
           icon={<ActionIcon action="pull" />} />
         <RoundButton action="push" onInspect={onInspectPush} title={pushHint ?? (unpublished ? tx("将当前分支发布到远程") : tx("将本地提交推送到远程分支"))} label={unpublished ? tx("发布分支") : tx("推送")} onClick={busy ? undefined : onPush} busy={busy === "push"}
           badge={ahead || (unpublished ? "+" : undefined)} icon={<ActionIcon action="push" />} />
-        {moreActions.length > 0 && <div className="lk-seg-wrap">
+        {hasMore && <div className="lk-seg-wrap">
           <RoundButton label={tx("更多操作")} onClick={e => toggle("more", e.currentTarget)} active={menu === "more"}
             icon={<MoreHorizontal size={16} aria-hidden="true" />} />
-          {more.mounted && <div className="lk-popover lk-popover-up lk-popover-end" ref={moreRef} {...more.attrs}>
-            <div className="lk-menu">
-              {moreActions.map((item, i) => item === "sep"
-                ? <div key={`sep-${i}`} className="lk-menu-sep" />
-                : <button key={item.label} type="button" className="lk-menu-row" data-danger={item.danger || undefined}
-                  disabled={item.disabled} onClick={() => { setMenu(null); item.onClick(); }}>
-                  {item.icon}<span>{item.label}</span>
-                </button>)}
+          {more.mounted && <div className="lk-dock-window">
+            <div className="lk-popover" data-dock-page="more" ref={moreRef} {...more.attrs}>
+              <div className="lk-menu">
+                {moreActions.map((item, i) => item === "sep"
+                  ? <div key={`sep-${i}`} className="lk-menu-sep" />
+                  : <button key={item.label} type="button" className="lk-menu-row" data-danger={item.danger || undefined}
+                    disabled={item.disabled} onClick={() => { setMenu(null); item.onClick(); }}>
+                    {item.icon}<span>{item.label}</span>
+                  </button>)}
+              </div>
             </div>
           </div>}
         </div>}
@@ -181,9 +188,11 @@ export function Dock({ project, projects, model, demo, status, changes, current,
           onClick={() => { setMenu(null); if (create) onCloseCreate(); else onOpenCreate(); }}>
           {tx("新建分支")}<ArrowRight size={15} aria-hidden="true" />
         </button>
-        {createPresence.mounted && shownCreate && shownModel && <CreatePopover trigger={createTrigger} popRef={createRef} attrs={createPresence.attrs}
-          open={createOpen} model={shownModel} initialBase={shownCreate.base || defaultBase} commit={shownCreate.commit} busy={busyCreate}
-          existing={existing} onClose={onCloseCreate} onSubmit={onSubmitCreate} />}
+        {createPresence.mounted && shownCreate && shownModel && <div className="lk-dock-window">
+          <CreatePopover trigger={createTrigger} popRef={createRef} attrs={createPresence.attrs}
+            open={createOpen} model={shownModel} initialBase={shownCreate.base || defaultBase} commit={shownCreate.commit} busy={busyCreate}
+            existing={existing} onClose={onCloseCreate} onSubmit={onSubmitCreate} />
+        </div>}
       </div>
     </nav>
   </div>;
@@ -247,9 +256,9 @@ function RoundButton({ label, title, action, icon, onClick, onInspect, busy, bad
   </button>;
 }
 
-function Segment({ label, value, hint, icon, open, onClick, children, className, chevron, disabled }: {
+function Segment({ label, value, valueKey, hint, icon, open, onClick, children, className, chevron, disabled, panel }: {
   label: string; value: ReactNode; hint?: string; icon?: ReactNode; open?: boolean; disabled?: boolean; onClick?: React.MouseEventHandler<HTMLButtonElement>; children?: ReactNode;
-  className?: string; chevron?: ReactNode;
+  className?: string; chevron?: ReactNode; panel?: "project" | "tree"; valueKey?: string;
 }) {
   const popRef = useRef<HTMLDivElement>(null);
   const presence = usePresence(!!open && !!children, popRef);
@@ -257,7 +266,7 @@ function Segment({ label, value, hint, icon, open, onClick, children, className,
     {icon}
     <span className="lk-seg-text">
       <span className="lk-seg-label">{label}{hint && <em> · {hint}</em>}</span>
-      <span className="lk-seg-value">{value}</span>
+      <span className="lk-seg-value" key={valueKey}>{value}</span>
     </span>
     {onClick && (chevron ?? <ChevronDown size={13} className="lk-seg-chevron" aria-hidden="true" />)}
   </>;
@@ -265,7 +274,9 @@ function Segment({ label, value, hint, icon, open, onClick, children, className,
     {onClick
       ? <button type="button" className="lk-seg" disabled={disabled} data-open={open || undefined} aria-expanded={children ? open : undefined} onClick={onClick}>{content}</button>
       : <div className="lk-seg">{content}</div>}
-    {presence.mounted && <div className="lk-popover lk-popover-up" ref={popRef} {...presence.attrs}>{children}</div>}
+    {presence.mounted && <div className="lk-dock-window">
+      <div className="lk-popover" data-dock-page={panel} ref={popRef} {...presence.attrs}>{children}</div>
+    </div>}
   </div>;
 }
 
@@ -290,7 +301,7 @@ function CreatePopover({ trigger, popRef, attrs, open, model, initialBase, commi
     : existing.includes(trimmed) ? tx("已有同名分支") : null;
   const onTrunk = base === model.trunk;
 
-  return <div className="lk-popover lk-popover-up lk-create" ref={popRef} {...attrs} role="dialog" aria-label={tx("新建分支")}>
+  return <div className="lk-popover lk-create" data-dock-page="create" ref={popRef} {...attrs} role="dialog" aria-label={tx("新建分支")}>
     <form onSubmit={(e) => { e.preventDefault(); if (open && trimmed && !error && !busy) onSubmit(trimmed, commit?.hash ?? base); }}>
       <div className="lk-create-title">{tx("新建分支")}</div>
       <input ref={inputRef} className="lk-input" value={name} onChange={(e) => setName(e.target.value)}

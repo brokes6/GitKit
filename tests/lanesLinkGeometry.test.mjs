@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dockPoint, facingEdges, linkPath, rowAnchor } from "../src/lanes/linkGeometry.ts";
+import { dockGutterPath, dockPoint, facingEdges, gutterPath, linkPath, rowAnchor } from "../src/lanes/linkGeometry.ts";
 
 const rect = (left, right, top, bottom) => ({ left, right, top, bottom });
 
@@ -46,4 +46,24 @@ test("uses horizontal lane tangents and vertical dock tangents", () => {
   assert.equal(linkPath(from, to), "M 10 40 C 21 40 19 80 30 80");
   assert.equal(linkPath(to, from), "M 30 80 C 19 80 21 40 10 40");
   assert.equal(linkPath(from, to, true), "M 10 40 C 10 62 30 58 30 80");
+});
+
+test("adjacent lanes connect directly; a skipped lane is bypassed above or below the cards", () => {
+  const [left, middle, right] = [rect(10, 110, 30, 200), rect(124, 224, 30, 200), rect(238, 338, 30, 200)];
+  const low = { x: 110, y: 160 }, high = { x: 238, y: 60 };
+  const adjacent = { x: 124, y: 75 };
+  assert.equal(gutterPath(low, adjacent, [left, middle, right]), linkPath(low, adjacent));
+  const topRoute = gutterPath(low, high, [left, middle, right]);
+  assert.match(topRoute, /Q 117 25 /);
+  assert.match(topRoute, /Q 231 25 /);
+  const bottomRoute = gutterPath({ x: 238, y: 190 }, low, [right, left, middle]);
+  assert.match(bottomRoute, /Q 231 206 /);
+  assert.match(bottomRoute, /Q 117 206 /);
+});
+
+test("a hidden trunk is reached around the source card and then from above the dock", () => {
+  const path = dockGutterPath({ x: 20, y: 42 }, { x: 80, y: 224 }, rect(20, 130, 30, 200));
+  assert.match(path, /Q 14 42 /);
+  assert.match(path, /Q 14 212 /);
+  assert.match(path, /L 80 224$/);
 });

@@ -69,6 +69,10 @@ export interface LaneLink {
   to: LaneLinkEnd;
 }
 
+export function touchesCommit(link: LaneLink, lane: string, hash: string): boolean {
+  return [link.from, link.to].some(end => "hash" in end && end.lane === lane && end.hash === hash);
+}
+
 export const LANE_ROW_CAP = 200;
 const TRUNK_MIN_ROWS = 60;
 

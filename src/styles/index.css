@@ -166,7 +166,7 @@ select:focus-visible,
 }
 /* Detail panel slide-in from the right when it opens */
 @keyframes gk-panel-in {
-  from { opacity: var(--gk-panel-start-opacity, 0); transform: translateX(var(--gk-panel-offset, 88px)); }
+  from { opacity: var(--gk-panel-start-opacity, 0); transform: var(--gk-panel-transform, translateX(var(--gk-panel-offset, 88px))); }
   to   { opacity: 1; transform: translateX(0); }
 }
 .gk-panel-in { animation: gk-panel-in 0.28s cubic-bezier(0.32, 0.72, 0, 1); }
@@ -174,7 +174,7 @@ select:focus-visible,
 /* Detail panel slide-out to the right when it closes */
 @keyframes gk-panel-out {
   from { opacity: 1; transform: translateX(0); }
-  to   { opacity: var(--gk-panel-start-opacity, 0); transform: translateX(var(--gk-panel-offset, 88px)); }
+  to   { opacity: var(--gk-panel-start-opacity, 0); transform: var(--gk-panel-transform, translateX(var(--gk-panel-offset, 88px))); }
 }
 .gk-panel-out { animation: gk-panel-out 0.22s cubic-bezier(0.4, 0, 1, 1) forwards; }
 
@@ -205,10 +205,6 @@ select:focus-visible,
 .gk-modal-in   { animation: gk-modal-in 0.18s cubic-bezier(0.32, 0.72, 0, 1); }
 .gk-overlay-out { animation: gk-overlay-out 0.12s ease-in forwards; }
 .gk-modal-out   { animation: gk-modal-out 0.14s cubic-bezier(0.4, 0, 1, 1) forwards; }
-
-.gk-diff-nav-button:not(:disabled):hover {
-  background: var(--gk-diff-nav-hover);
-}
 
 /* Timeline reveal after a project or branch-visibility change: the freshly
    computed history resolves from its skeleton without a hard content swap. */

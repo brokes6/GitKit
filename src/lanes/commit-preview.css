@@ -2,42 +2,34 @@
   position: fixed;
   z-index: 70;
   box-sizing: border-box;
-  width: min(296px, calc(100vw - 20px));
+  width: min(432px, calc(100vw - 20px));
   min-width: 0;
-  padding: 12px;
+  padding: 18px;
   overflow: auto;
   overscroll-behavior: contain;
   outline: none;
   box-shadow: var(--lk-shadow), 0 8px 28px color-mix(in srgb, #000 12%, transparent);
-  animation: lk-preview-reveal 150ms var(--lk-ease) 140ms both;
+  --lk-pop-from: translateY(-3px);
+  transition: opacity 150ms var(--lk-ease), transform 150ms var(--lk-ease);
 }
-
-.lk-popover.lk-commit-preview[data-keyboard] { animation: none; }
-
-@keyframes lk-preview-reveal {
-  from { visibility: hidden; opacity: 0; translate: 0 var(--lk-preview-offset, -3px); }
-  to { visibility: visible; opacity: 1; translate: 0 0; }
-}
-
-.lk-commit-preview[data-above] { --lk-preview-offset: 3px; }
+.lk-commit-preview[data-above] { --lk-pop-from: translateY(3px); }
+/* The entrance delay leaves a double-click free to open the full details. */
+.lk-popover.lk-commit-preview[data-state="open"]:not([data-keyboard]) { transition-delay: 140ms; }
+.lk-popover.lk-commit-preview[data-state="open"][data-keyboard] { transition: none; }
+.lk-popover.lk-commit-preview[data-state="closing"] { transition-duration: 140ms; }
 @media (prefers-reduced-motion: reduce) {
-  .lk-popover.lk-commit-preview { animation: none; }
+  .lk-popover.lk-commit-preview[data-state] { transition: none; }
 }
 
 .lk-preview-header { display: flex; align-items: flex-start; gap: 9px; }
-.lk-preview-branch-icon {
-  flex: 0 0 34px; height: 34px; display: grid; place-items: center;
-  border-radius: 10px; color: var(--lk-branch);
-  background: color-mix(in srgb, var(--lk-branch) 15%, var(--lk-pop));
-}
-.lk-preview-branch { flex: 1; min-width: 0; }
-.lk-preview-branch strong {
-  display: block; font-size: 14px; line-height: 19px; font-weight: 650;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.lk-preview-header h2 {
+  flex: 1; min-width: 0; margin: 0; color: var(--lk-text);
+  font-size: 16px; line-height: 1.45; font-weight: 650; letter-spacing: normal;
+  white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty;
 }
 .lk-preview-tags {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
-  margin-top: 3px; color: var(--lk-sec); font-size: 11px;
+  color: var(--lk-sec); font-size: 11px;
 }
 .lk-preview-close {
   flex: 0 0 24px; height: 24px; display: grid; place-items: center;
@@ -47,14 +39,28 @@
 
 .lk-preview-facts {
   display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline;
-  gap: 5px 10px; margin: 10px 0; padding: 9px 0 0; border-top: 1px solid var(--lk-border);
-  font-size: 12px;
+  gap: 10px 14px; margin: 14px 0; padding: 14px 0 0; border-top: 1px solid var(--lk-border);
+  font-size: 13px; line-height: 1.45; color: var(--lk-text);
 }
 .lk-preview-facts dt, .lk-preview-facts [data-muted] { color: var(--lk-sec); }
 .lk-preview-facts dd { display: flex; align-items: center; gap: 5px; margin: 0; min-width: 0; }
-.lk-preview-facts dd > span:first-child, .lk-preview-author > span:nth-child(2) {
+.lk-preview-author > span:nth-child(2) {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.lk-preview-facts dd > span { min-width: 0; overflow-wrap: anywhere; }
+.lk-preview-facts .lk-preview-branch { flex-direction: column; align-items: flex-start; }
+.lk-preview-branch-name { display: flex; align-items: baseline; gap: 5px; max-width: 100%; }
+.lk-preview-branch-name strong { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.lk-preview-facts .lk-preview-route { flex-wrap: wrap; gap: 5px 10px; }
+.lk-preview-peer {
+  display: inline-flex; flex: none; max-width: 100%; align-items: baseline; gap: 5px;
+}
+.lk-preview-peer bdi { min-width: 0; overflow-wrap: anywhere; }
+.lk-preview-peer::before {
+  content: ""; flex: none; width: 7px; height: 7px;
+  align-self: flex-start; margin-top: 0.47em; border-radius: 50%; background: var(--lk-stop);
+}
+.lk-preview-branch-name svg { flex: none; color: var(--lk-branch); align-self: flex-start; margin-top: 3px; }
 .lk-preview-sync {
   flex: none; display: inline-flex; align-items: center; gap: 1px; padding: 1px 4px;
   border-radius: 5px; color: var(--lk-accent); font-variant-numeric: tabular-nums;
@@ -62,25 +68,17 @@
 }
 .lk-preview-sync[data-behind] { color: var(--lk-amber); }
 
-.lk-preview-commit { padding: 8px 9px; background: var(--lk-hover); border-radius: 9px; }
-.lk-preview-commit-label {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
-  color: var(--lk-sec); font-size: 11px;
-}
 .lk-commit-preview code { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--lk-sec); }
-.lk-preview-commit p {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
-  margin: 4px 0 6px; overflow: hidden; overflow-wrap: anywhere; font-size: 12px; font-weight: 600;
-}
-.lk-preview-author { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--lk-sec); font-size: 11px; }
+.lk-preview-author { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; margin-top: 8px; min-width: 0; color: var(--lk-sec); font-size: 12px; }
 .lk-preview-author .lk-avatar { flex: 0 0 15px; width: 15px; height: 15px; font-size: 8px; }
-.lk-preview-author time { margin-left: auto; flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lk-preview-author time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lk-preview-author code { margin-left: auto; }
 .lk-preview-details {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
-  margin-top: 7px; padding: 5px 6px 2px; border: 0; border-radius: 7px; background: transparent;
+  margin-top: 8px; padding: 8px 10px; border: 0; border-radius: 7px; background: var(--lk-hover);
   color: var(--lk-text); font-size: 12px; font-weight: 650; text-align: left;
 }
-.lk-preview-details:hover { background: var(--lk-hover); }
+.lk-preview-details:hover { background: var(--lk-chip); }
 .lk-commit[aria-expanded="true"] {
   background: color-mix(in srgb, var(--lk-branch) 13%, var(--lk-lane-surface));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lk-branch) 45%, transparent);

@@ -1,7 +1,7 @@
 import { BranchSelect } from "./BranchSelect";
 import { tf, tx, translateNativeMessage, getLanguage, getCurrentLanguage, setCurrentLanguage } from "./i18n";
 import type { Language } from "./i18n";
-import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, useDeferredValue, useTransition, createContext, useContext, Fragment, useSyncExternalStore } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, useDeferredValue, useTransition, createContext, useContext, Fragment, memo, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Toaster } from "sonner";
 import { toast } from "./toast";
@@ -23,7 +23,7 @@ import {
   Moon, Sun, Monitor, Plus, Minus, X, FolderOpen, ArrowRight,
   EyeOff, Eye, Folder, AlertCircle, AlertTriangle, Cloud, GitBranchPlus, ChevronLeft,
   Trash2, Users, Bell, Github, Sparkles, Languages, RotateCcw, TerminalSquare,
-  Tag as TagIcon, Square, DownloadCloud, Pencil, FolderGit2, Search, MoreHorizontal,
+  Tag as TagIcon, Square, DownloadCloud, Pencil, FolderGit2, FolderCheck, Search, MoreHorizontal,
   ArrowDown, ArrowUp, ExternalLink, Maximize2, History, ChevronsUpDown, MessageSquare, Columns3,
 } from "lucide-react";
 import {
@@ -39,7 +39,11 @@ import {
   localMergePreview, mergeLocal, loadRepoOperation, continueMerge, abortMerge, continueCherryPick, abortCherryPick, mergeTool, loadProjectOverview,
 } from "./git";
 import type { DepInfo, Tag, RepoInfo, CreatedRepo, CloneProgress, GitProgress, BehindBranch, WorkingTreeChanged, ForcePushPreview, FileHistoryPage, FileTraceDiff, FileBlame, LocalMergePreview, RepositoryOperation, GhAccount } from "./git";
-import { highlightDiffRows } from "./diffSyntax";
+import { buildDiffView, readDiffPreview, type DiffMark, type DiffPair, type DiffRowData } from "./diffRows";
+import { captureDiffPosition, diffSource, restoreDiffPosition, type DiffPosition } from "./diffViewport";
+import { useDiffReader } from "./useDiffReader";
+import { DiffBlocks, DIFF_BLOCK_THRESHOLD } from "./DiffBlocks";
+import { diffSyntaxKey, highlightDiffRows } from "./diffSyntax";
 import { MergeRequestDiffComment, MergeRequestLineDiscussions, type MrLineCommentActions } from "./MergeRequestDiffComment";
 import { isMrCommentableLine, mrCommentLineKey, mrLineDiscussionIndex } from "./mrDiffCommentHelpers";
 import type { DiffSyntaxToken, DiffSyntaxPalette } from "./diffSyntax";
@@ -55,6 +59,8 @@ import { LanesSettings } from "./lanes/LanesSettings";
 import type { LanesSettingsProject } from "./lanes/LanesSettings";
 import { relTime } from "./lanes/util";
 import "./lanes/drawer.css";
+import "./lanes/workspace.css";
+import "./styles/diff.css";
 import { DialogPresence, useDialogPresence } from "./DialogPresence";
 import { Skeleton, CodeSkeleton } from "./Skeleton";
 import { useAppForeground } from "./useAppForeground";
@@ -807,160 +813,62 @@ function remoteRefName(tag: string, remoteNames: string[]): string | null {
 
 // ─── Diff rendering ─────────────────────────────────────────────────────────────
 
-type DiffRowData = {
-  kind: "add" | "del" | "ctx" | "hunk" | "meta";
-  oldNo: number | null; newNo: number | null; text: string;
-  change?: { start: number; end: number };
-  hunkIndex?: number;
-  skippedLines?: number;
-};
-
-// Parse unified-diff lines into rows carrying old/new line numbers, taken from
-// each `@@ -a,b +c,d @@` hunk header. Line numbers start at 1 so a header-less
-// diff (an untracked file's synthetic all-additions preview) numbers correctly.
-function parseDiffRows(lines: string[]): DiffRowData[] {
-  let oldNo = 1, newNo = 1;
-  let hunkIndex = 0;
-  let previousHunkEnd: { old: number; new: number } | null = null;
-  const rows: DiffRowData[] = [];
-  for (const line of lines) {
-    if (line.startsWith("@@")) {
-      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
-      let skippedLines: number | undefined;
-      if (m) {
-        oldNo = Number(m[1]); newNo = Number(m[3]);
-        const oldCount = m[2] === undefined ? 1 : Number(m[2]);
-        const newCount = m[4] === undefined ? 1 : Number(m[4]);
-        // Empty ranges point after their line; nonempty ranges start at it.
-        const oldStart = oldNo - (oldCount === 0 ? 0 : 1);
-        const newStart = newNo - (newCount === 0 ? 0 : 1);
-        if (previousHunkEnd) {
-          const oldGap = oldStart - previousHunkEnd.old;
-          const newGap = newStart - previousHunkEnd.new;
-          if (oldGap > 0 && oldGap === newGap) skippedLines = oldGap;
-        }
-        previousHunkEnd = { old: oldStart + oldCount, new: newStart + newCount };
-      } else {
-        previousHunkEnd = null;
-      }
-      rows.push({ kind: "hunk", oldNo: null, newNo: null, text: line, hunkIndex: hunkIndex++, skippedLines });
-    } else if (line.startsWith("\\")) {           // "\ No newline at end of file"
-      rows.push({ kind: "meta", oldNo: null, newNo: null, text: line });
-    } else if (line.startsWith("+")) {
-      rows.push({ kind: "add", oldNo: null, newNo, text: line.slice(1) });
-      newNo++;
-    } else if (line.startsWith("-")) {
-      rows.push({ kind: "del", oldNo, newNo: null, text: line.slice(1) });
-      oldNo++;
-    } else {
-      const text = line.startsWith(" ") ? line.slice(1) : line;
-      rows.push({ kind: "ctx", oldNo, newNo, text });
-      oldNo++; newNo++;
-    }
-  }
-  return rows;
-}
-
-function SyntaxText({ text, tokens, change, changeBg }: {
-  text: string; tokens?: DiffSyntaxToken[]; change?: { start: number; end: number }; changeBg?: string;
-}) {
-  const segments: { start: number; end: number; color?: string }[] = [];
-  let offset = 0;
-  for (const token of tokens ?? []) {
-    segments.push({ start: offset, end: offset + token.content.length, color: token.color });
-    offset += token.content.length;
-  }
-  if (offset < text.length) segments.push({ start: offset, end: text.length });
+function SyntaxText({ text, tokens, marks = [] }: { text: string; tokens?: DiffSyntaxToken[]; marks?: DiffMark[] }) {
+  if (!text) return <>{" "}</>;
+  if (!tokens?.length && !marks.length) return <>{text}</>;
   const nodes: React.ReactNode[] = [];
-  for (const segment of segments) {
-    const boundaries = [segment.start, segment.end];
-    if (change && change.start > segment.start && change.start < segment.end) boundaries.push(change.start);
-    if (change && change.end > segment.start && change.end < segment.end) boundaries.push(change.end);
-    boundaries.sort((a, b) => a - b);
-    for (let i = 0; i < boundaries.length - 1; i++) {
-      const start = boundaries[i], end = boundaries[i + 1];
-      const changed = change && start >= change.start && end <= change.end;
-      if (!segment.color && !changed) {
-        nodes.push(text.slice(start, end));
-        continue;
-      }
-      nodes.push(<span key={start} style={{ color: segment.color,
-        background: changed ? changeBg : undefined,
-        borderRadius: changed ? 3 : undefined,
-        boxDecorationBreak: changed ? "clone" : undefined,
-        WebkitBoxDecorationBreak: changed ? "clone" : undefined }}>
-        {text.slice(start, end)}
-      </span>);
+  let pos = 0, tokenIndex = 0, markIndex = 0, tokenEnd = tokens?.[0]?.content.length ?? text.length;
+  while (pos < text.length) {
+    while (tokens && tokenEnd <= pos && tokenIndex < tokens.length) {
+      tokenIndex++;
+      tokenEnd = tokens[tokenIndex] ? tokenEnd + tokens[tokenIndex].content.length : text.length;
     }
+    while (markIndex < marks.length && marks[markIndex].end <= pos) markIndex++;
+    const mark = marks[markIndex];
+    const inside = mark && pos >= mark.start;
+    const end = Math.min(tokenEnd, inside ? mark.end : mark?.start ?? text.length, text.length);
+    const value = text.slice(pos, end), color = tokens?.[tokenIndex]?.color;
+    nodes.push(inside || color ? <span key={pos} data-diff-mark={inside ? mark.exact ? "change" : "token" : undefined}
+      data-short-edit={inside && mark.exact && mark.end - mark.start <= 3 || undefined}
+      style={color ? { color } : undefined}>{value}</span> : value);
+    pos = end;
   }
   return <>{nodes}</>;
 }
 
-function changedRanges(before: string, after: string) {
-  let prefix = 0;
-  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix++;
-  let suffix = 0;
-  while (suffix < before.length - prefix && suffix < after.length - prefix
-    && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
-  return [{ start: prefix, end: before.length - suffix }, { start: prefix, end: after.length - suffix }];
-}
-
-function markDiffChanges(rows: DiffRowData[]): DiffRowData[] {
-  const marked = rows.map((row) => ({ ...row }));
-  for (let i = 0; i < marked.length;) {
-    if (marked[i].kind !== "del") { i++; continue; }
-    const delStart = i;
-    while (i < marked.length && marked[i].kind === "del") i++;
-    const addStart = i;
-    while (i < marked.length && marked[i].kind === "add") i++;
-    for (let pair = 0; pair < Math.min(addStart - delStart, i - addStart); pair++) {
-      const [before, after] = changedRanges(marked[delStart + pair].text, marked[addStart + pair].text);
-      marked[delStart + pair].change = before;
-      marked[addStart + pair].change = after;
-    }
-  }
-  return marked;
-}
-
-function DiffRow({ row, gutterW, tokens, activeHunk, commenting = false, onComment }: {
-  row: DiffRowData; gutterW: number; tokens?: DiffSyntaxToken[]; activeHunk?: number;
+const DiffRow = memo(function DiffRow({ row, index, tokens, side, paired, decorate, dualLayout, commenting = false, onComment }: {
+  row: DiffRowData; index: number; tokens?: DiffSyntaxToken[]; side?: "old" | "new"; paired?: boolean; decorate: boolean; dualLayout: boolean;
   commenting?: boolean; onComment?: (event: React.MouseEvent | React.KeyboardEvent) => void;
 }) {
-  const t = useTheme();
-  const add = row.kind === "add", del = row.kind === "del";
-  const lineNo = del ? row.oldNo : row.newNo;
-  const background = add ? t.greenBg : del ? t.redBg : row.kind === "hunk" ? t.accentBg : "transparent";
-  return (
-    <div className="gk-code-row relative grid min-w-full font-mono text-[12px] leading-[1.65]"
-      data-diff-hunk={row.hunkIndex}
-      data-diff-old-line={row.oldNo ?? undefined} data-diff-new-line={row.newNo ?? undefined}
-      data-commenting={commenting || undefined} tabIndex={onComment ? 0 : undefined}
-      onContextMenu={onComment} onKeyDown={onComment ? event => {
-        if (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey) onComment(event);
-      } : undefined}
-      style={{ gridTemplateColumns: `${gutterW}px minmax(0, 1fr)`, background,
-        boxShadow: commenting ? `inset 0 0 0 1px ${t.accent}` : row.kind === "hunk" && row.hunkIndex === activeHunk ? `inset 3px 0 ${t.accent}` : undefined }}>
-      {(add || del) && <span className="absolute inset-y-0 left-0 w-[3px]"
-        style={{ background: add ? t.green : t.red }} aria-hidden="true" />}
-      <span className="select-none text-right pr-2 tabular-nums" aria-hidden="true"
-        style={{ color: add ? t.green : del ? t.red : t.textFaint, borderRight: `0.5px solid ${t.border}` }}>
-        {lineNo ?? ""}
+  const add = row.kind === "add", del = row.kind === "del", header = row.kind === "hunk";
+  const oldNo = side === "new" ? null : row.oldNo, newNo = side === "old" ? null : row.newNo;
+  const shared = dualLayout && row.kind === "ctx" && side === "old";
+  const number = newNo ?? oldNo;
+  const unifiedNumber = shared && row.newNo !== number ? row.newNo : null;
+  const hunk = header ? /^(@@.*?@@)\s*(.*)$/.exec(row.text) : null;
+  return <div className="gk-code-row" data-diff-index={index} data-kind={row.kind} data-side={side}
+    data-paired={paired || undefined} data-diff-copy={dualLayout && row.kind === "ctx" && side === "new" || undefined} data-diff-hunk={row.hunkIndex}
+    data-diff-old-line={oldNo ?? undefined} data-diff-new-line={(shared ? row.newNo : newNo) ?? undefined}
+    data-commenting={commenting || undefined} tabIndex={onComment ? 0 : undefined}
+    onContextMenu={onComment} onKeyDown={onComment ? event => {
+      if (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey) onComment(event);
+    } : undefined}>
+    {header || row.kind === "meta" ? <span className="gk-diff-hunk-text" title={row.text}>
+      {hunk ? <><span className="gk-diff-range">{hunk[1]}</span>{hunk[2] && <strong>{hunk[2]}</strong>}</> : row.text}
+    </span> : <>
+      <span className="gk-diff-gutter" data-sign={add ? "+" : del ? "−" : ""}>
+        {unifiedNumber === null ? number : <><span data-gutter-unified="">{unifiedNumber}</span><span data-gutter-side="">{number}</span></>}
       </span>
-      {row.kind === "hunk" || row.kind === "meta" ? (
-        <span className="px-3 whitespace-pre-wrap break-words select-none" style={{ color: row.kind === "hunk" ? t.accent : t.textMuted }}>{row.text || " "}</span>
-      ) : (
-        <code className="pl-3 pr-4 whitespace-pre-wrap break-words" style={{ color: t.textSec, overflowWrap: "anywhere" }}>
-          <SyntaxText text={row.text || " "} tokens={tokens} change={row.change}
-            changeBg={add ? t.green + "33" : t.red + "33"} />
-        </code>
-      )}
-    </div>
-  );
-}
+      <code>{decorate || row.marks?.length ? <SyntaxText text={row.text} tokens={tokens} marks={row.marks} /> : row.text || " "}</code>
+    </>}
+  </div>;
+});
 
-function DiffRows({ lines, filePath, activeHunk, lineComments }: { lines: string[]; filePath: string; activeHunk?: number; lineComments?: MrLineCommentActions }) {
+const DiffRows = memo(function DiffRows({ model, lines, filePath, split, dualLayout, lineComments }: {
+  model: ReturnType<typeof buildDiffView>; lines: string[]; filePath: string; split: boolean; dualLayout: boolean; lineComments?: MrLineCommentActions;
+}) {
   const t = useTheme();
-  const rows = useMemo(() => markDiffChanges(parseDiffRows(lines)), [lines]);
+  const { rows, pairs } = model;
   const [commentRow, setCommentRow] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; row: number } | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
@@ -970,54 +878,67 @@ function DiffRows({ lines, filePath, activeHunk, lineComments }: { lines: string
   const discussionsByLine = useMemo(() => lineComments ? mrLineDiscussionIndex(lineComments.discussions, lineComments.refs, lineComments) : new Map(),
     [lineComments?.discussions, lineComments?.refs, lineComments?.oldPath, lineComments?.newPath]);
   useEffect(() => { if (menu) menuRef.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, [menu]);
-  const focusRow = (index: number) => rowsRef.current?.querySelectorAll<HTMLDivElement>(".gk-code-row")[index]?.focus({ preventScroll: true });
-  const closeMenu = (reason: MenuCloseReason) => { if (menu && reason !== "outside") focusRow(menu.row); setMenu(null); };
+  const focusRow = (index: number) => rowsRef.current?.querySelector<HTMLElement>('[data-diff-index="' + index + '"]')?.focus({ preventScroll: true });
+  const closeMenu = (reason: MenuCloseReason) => { setMenu(null); if (menu && reason !== "outside") focusRow(menu.row); };
   const palette = useMemo<DiffSyntaxPalette>(() => ({
-    name: `gitkit-${t.accent}-${t.isDark ? "dark" : "light"}`,
-    dark: t.isDark, text: t.textSec, muted: t.textMuted,
-    keyword: t.accentFg, string: t.accent3Fg, number: t.amber,
-    function: t.accent2Fg, type: t.accent2Fg,
+    name: "gitkit-" + t.accent + (t.isDark ? "-dark" : "-light"), dark: t.isDark, text: t.textSec, muted: t.textMuted,
+    keyword: t.accentFg, string: t.accent3Fg, number: t.amber, function: t.accent2Fg, type: t.accent2Fg,
   }), [t]);
-  const syntaxKey = useMemo(() => `${palette.name}\0${filePath}\0${lines.join("\n")}`,
-    [palette.name, filePath, lines]);
+  const syntaxKey = useMemo(() => diffSyntaxKey(rows, lines, filePath, palette.name), [rows, lines, filePath, palette.name]);
   const [syntaxResult, setSyntaxResult] = useState<{ key: string; tokens: DiffSyntaxToken[][] | null } | null>(null);
   useEffect(() => {
+    if (!syntaxKey) return;
     const controller = new AbortController();
-    highlightDiffRows(rows, filePath, palette, syntaxKey, controller.signal).then((result) => {
-      if (!controller.signal.aborted) setSyntaxResult({ key: syntaxKey, tokens: result });
-    });
+    const apply = (tokens: DiffSyntaxToken[][] | null) => {
+      if (!controller.signal.aborted) setSyntaxResult({ key: syntaxKey, tokens });
+    };
+    highlightDiffRows(rows, filePath, palette, syntaxKey, controller.signal, apply).then(apply);
     return () => controller.abort();
   }, [rows, filePath, palette, syntaxKey]);
   const tokens = syntaxResult?.key === syntaxKey ? syntaxResult.tokens : null;
-  const maxNo = rows.reduce((m, r) => Math.max(m, r.oldNo ?? 0, r.newNo ?? 0), 0);
-  const gutterW = Math.max(String(maxNo).length, 2) * 8 + 22;
-  return <div ref={rowsRef}>{rows.map((r, i) => <Fragment key={i}>
-    {r.skippedLines !== undefined && <div data-diff-skipped={r.skippedLines}
-      className="flex items-center justify-center gap-1.5 min-h-7 px-4 py-1 text-[11px] select-none"
-      style={{ color: t.textSec, background: t.inputBg, borderBlock: `0.5px solid ${t.border}` }}>
-      <ChevronsUpDown size={13} aria-hidden="true" className="flex-shrink-0" style={{ color: t.textMuted }} />
-      <span className="tabular-nums">{r.skippedLines === 1 ? tx("1 行未更改") : tf("{0} 行未更改", r.skippedLines)}</span>
-    </div>}
-    <DiffRow row={r} gutterW={gutterW} tokens={tokens?.[i]} activeHunk={activeHunk} commenting={commentRow === i || menu?.row === i}
-      onComment={lineComments && !lineComments.disabledReason && isMrCommentableLine(r) ? event => {
+  const renderRow = (i: number, decorate: boolean, side?: "old" | "new", paired = false, key: string | number = i) => {
+    const row = rows[i];
+    const diffRow = <DiffRow key={key} row={row} index={i} side={side} paired={paired} dualLayout={dualLayout} decorate={decorate} tokens={decorate ? tokens?.[i] : undefined}
+      commenting={commentRow === i || menu?.row === i}
+      onComment={lineComments && !lineComments.disabledReason && isMrCommentableLine(row) ? event => {
         event.preventDefault(); event.stopPropagation();
         const bounds = event.currentTarget.getBoundingClientRect();
-        setMenu({ row: i, x: "clientX" in event ? event.clientX : bounds.left + gutterW, y: "clientY" in event ? event.clientY : bounds.bottom });
-      } : undefined} />
-    {lineComments && isMrCommentableLine(r) && <>
-      {!!discussionsByLine.get(mrCommentLineKey({ oldLine: r.oldNo, newLine: r.newNo }))?.length && <MergeRequestLineDiscussions discussions={discussionsByLine.get(mrCommentLineKey({ oldLine: r.oldNo, newLine: r.newNo }))!} />}
-      {commentRow === i && <MergeRequestDiffComment actions={lineComments} position={{ oldPath: lineComments.oldPath, newPath: lineComments.newPath, oldLine: r.oldNo, newLine: r.newNo }}
+        setMenu({ row: i, x: "clientX" in event ? event.clientX : bounds.left + 30, y: "clientY" in event ? event.clientY : bounds.bottom });
+      } : undefined} />;
+    if (row.skippedLines !== undefined) return <Fragment key={key}>
+      <div className="gk-diff-gap" data-diff-skipped={row.skippedLines}>
+        <ChevronsUpDown size={13} aria-hidden="true" />{row.skippedLines === 1 ? tx("1 行未更改") : tf("{0} 行未更改", row.skippedLines)}
+      </div>{diffRow}
+    </Fragment>;
+    if (!lineComments || !isMrCommentableLine(row)) return diffRow;
+    const discussions = discussionsByLine.get(mrCommentLineKey({ oldLine: row.oldNo, newLine: row.newNo }));
+    return <Fragment key={key}>{diffRow}
+      {!!discussions?.length && <MergeRequestLineDiscussions discussions={discussions} />}
+      {commentRow === i && <MergeRequestDiffComment actions={lineComments} position={{ oldPath: lineComments.oldPath, newPath: lineComments.newPath, oldLine: row.oldNo, newLine: row.newNo }}
         onClose={() => { setCommentRow(null); focusRow(i); }} />}
-    </>}
-  </Fragment>)}
-  {shownMenu && createPortal(<div ref={menuRef}><ContextMenu x={shownMenu.x} y={shownMenu.y} closing={menuPresence.closing} onClose={closeMenu} items={[{ label: tx("评论"), Icon: MessageSquare, onClick: () => {
-    if (commentRow !== null && commentRow !== shownMenu.row) {
-      toast.message(tx("请先添加或取消当前行评论"));
-      rowsRef.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
-    } else { setCommentRow(shownMenu.row); rowsRef.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus(); }
-  } }]} /></div>, document.body)}
+    </Fragment>;
+  };
+  const renderPair = ({ left, right }: DiffPair, decorate: boolean) => {
+    const i = (left ?? right)!;
+    if (rows[i].kind === "hunk" || rows[i].kind === "meta") return renderRow(i, decorate);
+    if (!split) return left === null || right === null || left === right ? renderRow(i, decorate)
+      : <Fragment key={left}>{renderRow(left, decorate)}{renderRow(right, decorate)}</Fragment>;
+    const paired = left !== null && right !== null && left !== right;
+    return <div key={i} className="gk-diff-pair">
+      {left !== null ? renderRow(left, decorate, "old", paired) : <div className="gk-diff-pad" aria-hidden="true" />}
+      {right === null ? <div className="gk-diff-pad" aria-hidden="true" />
+        : renderRow(right, decorate, "new", paired, left === right ? "new" + i : right)}
+    </div>;
+  };
+  return <div ref={rowsRef}><DiffBlocks pairs={pairs} rows={rows} variableComments={!!lineComments} hasSyntax={!!tokens} renderPair={renderPair} />
+    {shownMenu && createPortal(<div ref={menuRef}><ContextMenu x={shownMenu.x} y={shownMenu.y} closing={menuPresence.closing} onClose={closeMenu} items={[{ label: tx("评论"), Icon: MessageSquare, onClick: () => {
+      if (commentRow !== null && commentRow !== shownMenu.row) {
+        toast.message(tx("请先添加或取消当前行评论"));
+        rowsRef.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+      } else { setCommentRow(shownMenu.row); rowsRef.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus(); }
+    } }]} /></div>, document.body)}
   </div>;
-}
+});
 
 function DiffSkeleton() {
   const t = useTheme();
@@ -1081,95 +1002,92 @@ function DiffStats({ additions = 0, deletions = 0 }: { additions?: number; delet
   </span>;
 }
 
-function CodeDiffSurface({ filePath, diff, additions, deletions, statusLabel, statusColor,
+type ExpandDiff = (trigger: HTMLButtonElement, position: DiffPosition | null) => void;
+type CloseDiff = (position: DiffPosition | null) => void;
+
+function CodeDiffSurface({ source, filePath, diff, additions, deletions, statusLabel, statusColor,
   loading = false, diffError = false, diffNotice, diffTruncated = false, diffExtraNotice,
-  onExpand, onClose, toolbar, scrollRef, onScroll, onWheel, activeHunk, compact = false, fileActions, onTrace, lineComments }: {
-  filePath: string; diff?: string; additions?: number; deletions?: number;
-  statusLabel: string; statusColor: string;
-  loading?: boolean; diffError?: boolean;
+  onExpand, onClose, toolbar, fileActions = [], onTrace, lineComments, expanded = false, initialPosition, files, onFileSelect, countChanges = false }: {
+  source: string; filePath: string; diff?: string; additions?: number; deletions?: number; countChanges?: boolean;
+  statusLabel: string; statusColor: string; loading?: boolean; diffError?: boolean;
   diffNotice?: string | null; diffTruncated?: boolean; diffExtraNotice?: string;
-  onExpand?: (trigger: HTMLButtonElement) => void; onClose?: () => void;
-  toolbar?: React.ReactNode; scrollRef?: React.Ref<HTMLDivElement>;
-  onScroll?: React.UIEventHandler<HTMLDivElement>;
-  onWheel?: React.WheelEventHandler<HTMLDivElement>; activeHunk?: number;
-  compact?: boolean; fileActions?: React.ReactNode; onTrace?: () => void;
-  lineComments?: MrLineCommentActions;
+  onExpand?: ExpandDiff; onClose?: CloseDiff; toolbar?: React.ReactNode;
+  fileActions?: CtxItem[]; onTrace?: () => void; lineComments?: MrLineCommentActions;
+  expanded?: boolean; initialPosition?: DiffPosition | null; files?: CommitFile[]; onFileSelect?: (file: CommitFile) => void;
 }) {
   const t = useTheme();
-  const diffLines = useMemo(() => {
-    if (!diff) return [];
-    const lines = diff.split("\n");
-    if (lines[lines.length - 1] === "") lines.pop();
-    return lines;
-  }, [diff]);
-  const visibleDiffLines = useMemo(() => diffLines.slice(0, DIFF_RENDER_CAP), [diffLines]);
-  const effectiveDiffNotice = diffError ? tx("无法读取差异")
-    : diffNotice || (diff && /^(?:Binary files .+ differ|GIT binary patch)$/m.test(diff)
-      ? tx("二进制文件,无法预览") : null);
-
-  return (
-    <div className="flex-1 min-w-0 min-h-0 flex flex-col" style={{ background: t.bgPanel }}>
-      <div className="flex-shrink-0 flex items-center gap-2 px-4 h-11"
-        style={{ borderBottom: "0.5px solid " + t.border }}>
-        {!compact && <FileText size={15} className="flex-shrink-0" aria-hidden="true" style={{ color: t.textMuted }} />}
-        <span className="font-mono text-[12px] font-semibold flex-shrink-0" style={{ color: statusColor }}>{statusLabel}</span>
-        <span className="font-mono text-[12px] min-w-0 truncate" title={filePath} style={{ color: t.text }}>{filePath}</span>
-        {compact ? <div className="ml-auto">{fileActions}</div> : <span className="ml-auto flex gap-2 flex-shrink-0 font-mono text-[11px] tabular-nums">
-          {additions !== undefined && <span style={{ color: t.green }}>+{additions}</span>}
-          {deletions !== undefined && <span style={{ color: t.red }}>−{deletions}</span>}
-        </span>}
-        {!compact && fileActions}
-        {!compact && onExpand && <button type="button" onClick={(event) => onExpand(event.currentTarget)}
-          data-gk-expand-diff
-          className="flex-shrink-0 flex items-center justify-center w-7 h-7 ml-1 cursor-pointer transition-colors duration-100"
-          style={{ color: t.textMuted, borderRadius: R - 3 }}
-          onMouseEnter={(event) => { event.currentTarget.style.background = t.inputBg; event.currentTarget.style.color = t.text; }}
-          onMouseLeave={(event) => { event.currentTarget.style.background = "transparent"; event.currentTarget.style.color = t.textMuted; }}
-          aria-label={tx("展开文件差异")} title={tx("展开文件差异")}>
-          <Maximize2 size={14} aria-hidden="true" />
-        </button>}
-        {onClose && <button type="button" {...press(onClose)}
-          className="flex-shrink-0 flex items-center justify-center w-7 h-7 ml-1 cursor-pointer transition-colors duration-100"
-          style={{ color: t.textMuted, borderRadius: R - 3 }}
-          onMouseEnter={(event) => (event.currentTarget.style.background = t.inputBg)}
-          onMouseLeave={(event) => (event.currentTarget.style.background = "transparent")}
-          aria-label={tx("关闭文件差异")} title={tx("关闭")}>
-          <X size={15} aria-hidden="true" />
-        </button>}
+  const preview = useMemo(() => readDiffPreview(diff ?? "", DIFF_RENDER_CAP, countChanges), [diff, countChanges]);
+  const { lines } = preview;
+  const notice = diffError ? tx("无法读取差异")
+    : diffNotice || (diff && /^(?:Binary files .+ differ|GIT binary patch)$/m.test(diff) ? tx("二进制文件,无法预览") : null);
+  const model = useMemo(() => buildDiffView(notice ? [] : lines), [lines, notice]);
+  const reader = useDiffReader({ source, path: filePath, ready: !loading, model, expanded, initialPosition, files, onSelect: onFileSelect });
+  const position = () => captureDiffPosition(reader.scroller.current);
+  const slash = filePath.lastIndexOf("/");
+  const actions = onTrace && reader.narrow ? [{ label: tx("文件追溯"), Icon: History, onClick: onTrace }, ...fileActions] : fileActions;
+  const split = reader.split && !loading && !notice && lines.length > 0;
+  const dualLayout = expanded && model.pairs.length > DIFF_BLOCK_THRESHOLD;
+  const selectReadSide = (event: React.SyntheticEvent) => {
+    const side = (event.target as Element).closest<HTMLElement>("[data-side]")?.dataset.side;
+    if (side && reader.scroller.current) {
+      reader.scroller.current.dataset.readSide = side;
+      reader.track();
+    }
+  };
+  return <div className="gk-diff-surface" data-split={split || undefined} style={{
+    "--diff-gutter": "calc(" + model.digits + "ch + 28px)", "--diff-text": t.text, "--diff-sec": t.textSec,
+    "--diff-muted": t.textMuted, "--diff-border": t.border, "--diff-bg": t.bgPanel, "--diff-chip": t.rowHover,
+    "--diff-add": t.green, "--diff-del": t.red, "--diff-accent": t.accentFg,
+  } as React.CSSProperties}>
+    <span ref={reader.ruler} className="gk-diff-measure" aria-hidden="true" />
+    <header className="gk-diff-bar">
+      <span className="gk-diff-status" style={{ color: statusColor }}>{statusLabel}</span>
+      <span className="gk-diff-path" title={filePath}>
+        {slash >= 0 && <span>{filePath.slice(0, slash + 1)}</span>}<strong>{filePath.slice(slash + 1)}</strong>
+      </span>
+      <DiffStats additions={countChanges ? preview.additions : additions} deletions={countChanges ? preview.deletions : deletions} />
+      <div className="gk-diff-tools">
+        {expanded && files && files.length > 1 && <label className="gk-diff-file-select" title={tx("切换差异文件")}>
+          <span>{tx("文件")} {reader.fileIndex + 1}/{files.length}</span><ChevronDown size={12} aria-hidden="true" />
+          <select aria-label={tx("切换差异文件")} value={filePath} onChange={event => reader.selectFile(files.findIndex(f => f.path === event.target.value))}>
+            {files.map(file => <option key={file.path} value={file.path}>{file.path}</option>)}
+          </select>
+        </label>}
+        {(model.hunks > 0 || reader.nextEnabled || reader.prevEnabled) && <div className="gk-diff-jump">
+          <button type="button" className="gk-diff-icon" disabled={!reader.prevEnabled} onClick={() => reader.jump(-1)}
+            aria-label={tx("上一个更改点")} title={tx("上一个更改点") + " (Shift+F7)"}><ArrowUp size={14} aria-hidden="true" /></button>
+          {model.hunks > 0 && <span className="gk-diff-count" title={tx("当前更改点")}>{Math.max(1, reader.active + 1)}/{model.hunks}</span>}
+          <button type="button" className="gk-diff-icon" disabled={!reader.nextEnabled} onClick={() => reader.jump(1)}
+            aria-label={tx("下一个更改点")} title={tx("下一个更改点") + " (F7)"}><ArrowDown size={14} aria-hidden="true" /></button>
+        </div>}
+        {reader.canSplit && lines.length > 0 && !notice && !loading && <div className="gk-diff-layout" role="group" aria-label={tx("差异布局")}>
+          <button type="button" aria-pressed={!split} onClick={() => reader.switchLayout(false)}>{tx("单栏")}</button>
+          <button type="button" aria-pressed={split} onClick={() => reader.switchLayout(true)}>{tx("并排")}</button>
+        </div>}
+        {onTrace && !reader.narrow && <button type="button" className="gk-diff-trace" data-gk-file-trace onClick={onTrace}>
+          <History size={14} aria-hidden="true" />{tx("文件追溯")}</button>}
+        {actions.length > 0 && <DetailMenuButton label={tx("更多文件操作")} items={actions} />}
+        {onExpand && <button type="button" className="gk-diff-icon" data-gk-expand-diff aria-label={tx("展开文件差异")} title={tx("展开文件差异")}
+          onClick={event => onExpand(event.currentTarget, position())}><Maximize2 size={14} aria-hidden="true" /></button>}
+        {onClose && <button type="button" className="gk-diff-icon" onClick={() => onClose(position())}
+          aria-label={tx("关闭文件差异")} title={tx("关闭文件差异") + " (Esc)"}><X size={16} aria-hidden="true" /></button>}
       </div>
-      {compact && <div className="flex-shrink-0 flex items-center gap-2 px-4 h-10" style={{ borderBottom: "0.5px solid " + t.border }}>
-        <DiffStats additions={additions} deletions={deletions} />
-        <div className="ml-auto flex items-center gap-2">
-          {onTrace && <button type="button" data-gk-file-trace onClick={onTrace}
-            className="gk-detail-icon flex items-center gap-1.5 px-2 py-1 text-xs cursor-pointer"
-            style={{ color: t.accentFg, borderRadius: R - 3 }}><History size={14} aria-hidden="true" />{tx("文件追溯")}</button>}
-          {onExpand && <button type="button" data-gk-expand-diff onClick={(event) => onExpand(event.currentTarget)}
-            className="gk-detail-icon flex items-center justify-center w-7 h-7 cursor-pointer"
-            style={{ color: t.textMuted, borderRadius: R - 3 }} aria-label={tx("展开文件差异")} title={tx("展开文件差异")}>
-            <Maximize2 size={14} aria-hidden="true" />
-          </button>}
-        </div>
-      </div>}
-      {toolbar}
-      <div ref={scrollRef} onScroll={onScroll} onWheel={onWheel} className="flex-1 min-h-0 overflow-auto py-2" style={{ overscrollBehavior: "none" }}>
-        {loading ? <DiffSkeleton />
-        : effectiveDiffNotice ? (
-          <div className="h-full flex flex-col items-center justify-center gap-2 text-xs" style={{ color: t.textFaint }}>
-            <FileText size={24} opacity={0.3} aria-hidden="true" />{effectiveDiffNotice}
-          </div>
-        ) : diffLines.length > 0 ? <>
-          <DiffRows lines={visibleDiffLines} filePath={filePath} activeHunk={activeHunk} lineComments={lineComments} />
-          {(diffTruncated || diffLines.length > DIFF_RENDER_CAP) && (
-            <div className="px-4 py-3 text-[11px] text-center" style={{ color: t.textFaint }}>
-              {tx("差异较长,仅显示前")} {DIFF_RENDER_CAP} {tx("行")}{diffExtraNotice}
-            </div>
-          )}
-        </> : (
-          <div className="h-full flex items-center justify-center text-xs" style={{ color: t.textFaint }}>{tx("无差异预览")}</div>
-        )}
-      </div>
+    </header>
+    {toolbar}
+    {split && <div className="gk-diff-sides"><span>{tx("更改前")}</span><span>{tx("更改后")}</span></div>}
+    <div ref={reader.scroller} className="gk-diff-scroll" data-diff-scroll="" data-diff-source={source} data-diff-split={split || undefined}
+      onScroll={reader.track} onWheel={reader.cancelSmooth} onTouchStart={reader.cancelSmooth}
+      onPointerDown={e => { reader.cancelSmooth(); selectReadSide(e); }} onFocusCapture={selectReadSide}>
+      {loading ? <DiffSkeleton /> : notice ? <div className="gk-diff-notice"><FileText size={23} aria-hidden="true" />{notice}</div>
+      : lines.length ? <>
+        <DiffRows key={source} model={model} lines={lines} filePath={filePath} split={split || dualLayout} dualLayout={dualLayout} lineComments={lineComments} />
+        {(diffTruncated || preview.truncated) && <div className="gk-diff-truncated">
+          {tx("差异较长,仅显示前")} {DIFF_RENDER_CAP} {tx("行")}{diffExtraNotice}
+        </div>}
+      </> : <div className="gk-diff-notice">{tx("无差异预览")}</div>}
+      {lines.length > 0 && !loading && !notice && <div key={source} data-diff-end="" aria-hidden="true" />}
     </div>
-  );
+  </div>;
 }
 
 // ─── CommitDetail ─────────────────────────────────────────────────────────────
@@ -1180,7 +1098,7 @@ function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpan
   files: CommitFile[]; selectedFile: CommitFile | null;
   onFileSelect: (f: CommitFile | null) => void;
   onRevealFile?: (f: CommitFile) => void;
-  onExpand?: (trigger: HTMLButtonElement) => void;
+  onExpand?: ExpandDiff;
   repoPath: string; sourceKey: string | number;
   emptyHint?: string;
   loading?: boolean;
@@ -1259,15 +1177,16 @@ function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpan
       </div>
 
       {loading ? <div className="flex-1 min-w-0 pt-4" style={{ background: t.diffBg }}><DiffSkeleton /></div> : selectedFile ? (
-        <CodeDiffSurface key={`${repoPath}:${sourceKey}:${selectedFile.path}:${selectedFile.status}`} filePath={selectedFile.path}
+        <CodeDiffSurface key={sourceKey} source={diffSource(repoPath, sourceKey, selectedFile.path)} filePath={selectedFile.path}
+          files={files} onFileSelect={onFileSelect}
           diff={selectedFile.diff} additions={selectedFile.additions} deletions={selectedFile.deletions}
           statusLabel={fss(selectedFile.status).label} statusColor={fss(selectedFile.status).color}
           loading={!!repoPath && selectedFile.diff === undefined && !selectedFile.diffError}
-          diffError={selectedFile.diffError} diffNotice={selectedFile.diffNotice} onExpand={onExpand} compact={compact} onTrace={onTrace} lineComments={lineComments}
-          fileActions={compact && <DetailMenuButton label={tx("更多文件操作")} items={[
+          diffError={selectedFile.diffError} diffNotice={selectedFile.diffNotice} onExpand={onExpand} onTrace={onTrace} lineComments={lineComments}
+          fileActions={compact ? [
             ...(onRevealFile ? [{ label: fileManagerActionLabel(), Icon: FolderOpen, onClick: () => onRevealFile(selectedFile) } as CtxItem] : []),
             { label: tx("复制文件路径"), Icon: Copy, onClick: () => { void copyWithToast(selectedFile.path, tx("文件路径")); } },
-          ]} />} />
+          ] : undefined} />
       ) : (
         <div className="flex-1 flex flex-col items-center justify-center gap-2"
           style={{ background: t.diffBg, color: t.textFaint }}>
@@ -1279,161 +1198,49 @@ function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpan
   );
 }
 
-function ExpandedDiffDialog({ files, file, onFileSelect, onClose, repoPath }: {
-  files: CommitFile[]; file: CommitFile;
-  onFileSelect: (file: CommitFile) => void; onClose: () => void; repoPath: string;
+function ExpandedDiffDialog({ files, file, onFileSelect, onClose, repoPath, sourceKey, initialPosition }: {
+  files: CommitFile[]; file: CommitFile; onFileSelect: (file: CommitFile) => void;
+  onClose: CloseDiff; repoPath: string; sourceKey: string | number; initialPosition: DiffPosition | null;
 }) {
   const t = useTheme();
   const { closing } = useDialogPresence();
   const dialogRef = useRef<HTMLDivElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const onCloseRef = useRef(onClose);
-  const pendingHunkRef = useRef<"first" | "last">("first");
-  const smoothScrollRef = useRef<number | null>(null);
-  const scrollSettledTimerRef = useRef<number | null>(null);
-  const [activeHunk, setActiveHunk] = useState(-1);
-  onCloseRef.current = onClose;
-  useLayoutEffect(() => {
-    dialogRef.current?.toggleAttribute("inert", closing);
-  }, [closing]);
-
-  const fileIndex = files.findIndex((entry) => entry.path === file.path);
-  const loading = !!repoPath && file.diff === undefined && !file.diffError;
-  const hunkCount = useMemo(() => {
-    if (!file.diff) return 0;
-    return file.diff.split("\n").slice(0, DIFF_RENDER_CAP).filter((line) => line.startsWith("@@")).length;
-  }, [file.diff]);
-
-  const clearSmoothScroll = () => {
-    if (scrollSettledTimerRef.current !== null) window.clearTimeout(scrollSettledTimerRef.current);
-    scrollSettledTimerRef.current = null;
-    smoothScrollRef.current = null;
-  };
-  useEffect(() => clearSmoothScroll, []);
-
-  const scrollToHunk = (index: number, animate = false) => {
-    const scroller = scrollRef.current;
-    const target = scroller?.querySelector<HTMLElement>(`[data-diff-hunk="${index}"]`);
-    if (!scroller || !target) return;
-    const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 8;
-    clearSmoothScroll();
-    const smooth = animate && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (smooth) {
-      smoothScrollRef.current = index;
-      scrollSettledTimerRef.current = window.setTimeout(clearSmoothScroll, 650);
-    }
-    scroller.scrollTo({ top, behavior: smooth ? "smooth" : "auto" });
-    setActiveHunk(index);
-  };
-
-  useLayoutEffect(() => {
-    if (file.diff === undefined && !file.diffError) return;
-    const index = hunkCount === 0 ? -1 : pendingHunkRef.current === "last" ? hunkCount - 1 : 0;
-    pendingHunkRef.current = "first";
-    setActiveHunk(index);
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
-    if (index > 0) scrollToHunk(index);
-  }, [file.path, file.diff, file.diffError, hunkCount]);
-
+  const close = () => onClose(captureDiffPosition(dialogRef.current?.querySelector<HTMLElement>("[data-diff-scroll]") ?? null));
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useLayoutEffect(() => { dialogRef.current?.toggleAttribute("inert", closing); }, [closing]);
   useDialogFocus(dialogRef, !closing);
   useEffect(() => {
     if (closing) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onCloseRef.current();
-      }
+      if (event.key !== "Escape" || event.defaultPrevented || !isTopDialog(dialogRef.current)) return;
+      event.preventDefault(); event.stopPropagation(); closeRef.current();
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [closing]);
-
-  const selectAdjacentFile = (direction: -1 | 1, hunk: "first" | "last") => {
-    const next = files[fileIndex + direction];
-    if (!next) return;
-    clearSmoothScroll();
-    pendingHunkRef.current = hunk;
-    setActiveHunk(-1);
-    onFileSelect(next);
-  };
-  const goToChange = (direction: -1 | 1) => {
-    const next = activeHunk + direction;
-    if (next >= 0 && next < hunkCount) {
-      scrollToHunk(next, true);
-    } else if (direction > 0 && fileIndex < files.length - 1) {
-      selectAdjacentFile(1, "first");
-    } else if (direction < 0 && fileIndex > 0) {
-      selectAdjacentFile(-1, "last");
-    }
-  };
-  const trackVisibleHunk = () => {
-    if (smoothScrollRef.current !== null) return;
-    const scroller = scrollRef.current;
-    if (!scroller) return;
-    const top = scroller.getBoundingClientRect().top + 16;
-    let current = hunkCount > 0 ? 0 : -1;
-    scroller.querySelectorAll<HTMLElement>("[data-diff-hunk]").forEach((node) => {
-      if (node.getBoundingClientRect().top <= top) current = Number(node.dataset.diffHunk);
-    });
-    setActiveHunk((previous) => previous === current ? previous : current);
-  };
-
   const status = {
     added: { label: "A", color: t.green }, modified: { label: "M", color: t.amber },
-    deleted: { label: "D", color: t.red }, renamed: { label: "R", color: "#60a5fa" },
+    deleted: { label: "D", color: t.red }, renamed: { label: "R", color: t.accent2Fg },
   }[file.status];
-  const navButton = (label: string, Icon: typeof ChevronLeft, action: () => void, disabled: boolean) => (
-    <button type="button" {...press(action)} disabled={disabled} aria-label={label} title={label}
-      className="gk-diff-nav-button flex items-center justify-center w-7 h-7 cursor-pointer disabled:cursor-default"
-      style={{ color: disabled ? t.textFaint : t.textSec, borderRadius: R - 3,
-        "--gk-diff-nav-hover": t.rowHover } as React.CSSProperties}>
-      <Icon size={14} aria-hidden="true" />
-    </button>
-  );
-
-  return createPortal(
-    <div className="gk-expanded-diff-overlay fixed inset-0 flex items-center justify-center" aria-hidden={closing || undefined}
-      style={{ zIndex: 220, colorScheme: t.isDark ? "dark" : "light",
-        padding: "64px clamp(12px, 2vw, 24px) 24px", pointerEvents: closing ? "none" : undefined }}>
-      <div className={`absolute inset-0 ${closing ? "gk-overlay-out" : "gk-overlay-in"}`} style={{ background: "rgba(0,0,0,0.45)" }}
-        {...press(onClose)} />
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={tx("展开文件差异")}
-        tabIndex={-1} className={`gk-expanded-diff-card ${closing ? "gk-modal-out" : "gk-modal-in"} relative flex flex-col overflow-hidden outline-none`}
-        style={{ width: "100%", height: "100%", maxWidth: 1440,
-          background: t.dialogBg, borderRadius: 14, boxShadow: t.shadowWindow }}>
-        <CodeDiffSurface filePath={file.path} diff={file.diff}
-          additions={file.additions} deletions={file.deletions}
-          statusLabel={status.label} statusColor={status.color}
-          loading={loading}
-          diffError={file.diffError} onClose={onClose}
-          scrollRef={scrollRef} onScroll={trackVisibleHunk} onWheel={clearSmoothScroll} activeHunk={activeHunk}
-          toolbar={<div className="flex-shrink-0 flex items-center justify-center h-11"
-            style={{ background: t.bgPanel, borderBottom: `0.5px solid ${t.border}` }}>
-            <div className="flex items-center gap-0.5 px-1.5 py-0.5"
-              style={{ background: t.dialogBg, border: `0.5px solid ${t.inputBorder}`,
-                borderRadius: R - 2, boxShadow: t.shadowEl }}>
-              {navButton(tx("上一个文件"), ChevronLeft, () => selectAdjacentFile(-1, "first"), fileIndex <= 0)}
-              <span className="min-w-[52px] text-center font-mono text-[11px] tabular-nums"
-                style={{ color: t.textSec }} title={tx("当前文件")}>{tx("文件")} {fileIndex + 1}/{files.length}</span>
-              {navButton(tx("下一个文件"), ChevronRight, () => selectAdjacentFile(1, "first"), fileIndex < 0 || fileIndex >= files.length - 1)}
-              <span className="h-4 mx-1" style={{ borderLeft: `0.5px solid ${t.border}` }} aria-hidden="true" />
-              {navButton(tx("上一个更改点"), ArrowUp, () => goToChange(-1), loading || (activeHunk <= 0 && fileIndex <= 0))}
-              <span className="min-w-[56px] text-center font-mono text-[11px] tabular-nums"
-                style={{ color: t.textSec }} title={tx("当前更改点")}>{tx("更改")} {activeHunk + 1}/{hunkCount}</span>
-              {navButton(tx("下一个更改点"), ArrowDown, () => goToChange(1),
-                loading || ((activeHunk >= hunkCount - 1 || hunkCount === 0) && fileIndex >= files.length - 1))}
-            </div>
-          </div>} />
-      </div>
-    </div>, document.body,
-  );
+  return createPortal(<div className="gk-expanded-diff-overlay fixed inset-0 flex items-center justify-center" aria-hidden={closing || undefined}
+    style={{ zIndex: 220, colorScheme: t.isDark ? "dark" : "light", padding: "64px clamp(12px, 2vw, 24px) 24px", pointerEvents: closing ? "none" : undefined }}>
+    <div className={`absolute inset-0 ${closing ? "gk-overlay-out" : "gk-overlay-in"}`} style={{ background: "rgba(0,0,0,0.45)" }} {...press(close)} />
+    <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={tx("展开文件差异")} tabIndex={-1}
+      className={`gk-expanded-diff-card ${closing ? "gk-modal-out" : "gk-modal-in"} relative flex flex-col overflow-hidden outline-none`}
+      style={{ width: "100%", height: "100%", maxWidth: 1680, background: t.dialogBg, borderRadius: 14, boxShadow: t.shadowWindow }}>
+      <CodeDiffSurface expanded source={diffSource(repoPath, sourceKey, file.path)} initialPosition={initialPosition}
+        filePath={file.path} diff={file.diff} additions={file.additions} deletions={file.deletions}
+        statusLabel={status.label} statusColor={status.color} loading={!!repoPath && file.diff === undefined && !file.diffError}
+        diffError={file.diffError} diffNotice={file.diffNotice} onClose={onClose} files={files} onFileSelect={onFileSelect} />
+    </div>
+  </div>, document.body);
 }
 
 function CommitDetail({ commit, selectedFile, onFileSelect, onRevealFile, onExpand, onCherryPick, onCheckout, checkoutBranch, repoPath, onTrace, filesLoading = false }: {
   commit: Commit; selectedFile: CommitFile | null; onFileSelect: (f: CommitFile | null) => void;
   onRevealFile?: (f: CommitFile) => void;
-  onExpand?: (trigger: HTMLButtonElement) => void;
+  onExpand?: ExpandDiff;
   onCherryPick?: () => void; onCheckout?: () => void; checkoutBranch?: string | null;
   repoPath: string;
   onTrace?: () => void;
@@ -1503,9 +1310,9 @@ function CommitDetail({ commit, selectedFile, onFileSelect, onRevealFile, onExpa
   );
 }
 
-function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, onExpand, onCloseExpanded, onRevealFile }: {
+function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, initialPosition, onExpand, onCloseExpanded, onRevealFile }: {
   repoPath: string; anchor: Commit; filePath: string; branch: string;
-  expanded: boolean; onExpand: (trigger: HTMLButtonElement) => void; onCloseExpanded: () => void;
+  expanded: boolean; initialPosition: DiffPosition | null; onExpand: ExpandDiff; onCloseExpanded: CloseDiff;
   onRevealFile: (file: CommitFile) => void;
 }) {
   const t = useTheme();
@@ -1571,7 +1378,7 @@ function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, onExpand
   }, [repoPath, snapshotKey, mode, detailRetry]);
 
   const selectEntry = (hash: string, file: string) => {
-    if (expanded) onCloseExpanded();
+    if (expanded) onCloseExpanded(null);
     setSelection({ key: historyKey, hash, file }); setParentIndex(0);
   };
   const loadMore = async () => {
@@ -1590,7 +1397,8 @@ function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, onExpand
   };
   const retryButton = (retry: () => void) => <button type="button" onClick={retry}
     className="gk-detail-icon px-2 py-1 text-xs cursor-pointer" style={{ color: t.accentFg, borderRadius: R - 3 }}>{tx("重试")}</button>;
-  const traceFile = activeDetail ? { ...activeDetail.commit.file, diff: activeDetail.diff } : null;
+  const traceFile = activeDetail ? { ...activeDetail.commit.file, diff: activeDetail.diff,
+    diffNotice: activeDetail.commit.binary ? tx("二进制文件,无法预览") : activeDetail.commit.oldPath && !activeDetail.diff.includes("@@") ? tx("文件已重命名，内容没有变化") : undefined } : null;
   const status = entry ? ({ added: ["A",t.green], modified: ["M",t.amber], deleted: ["D",t.red], renamed: ["R",t.accentFg] } as const)[entry.file.status] : ["",t.textSec];
   const blameNotice = activeBlame?.kind === "binary" ? tx("二进制文件,无法预览")
     : activeBlame?.kind === "missing" ? tx("此版本中没有该文件，请查看改动对比")
@@ -1601,7 +1409,7 @@ function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, onExpand
     <div className="flex-shrink-0 flex items-center gap-3 px-4 py-3 flex-wrap" style={{ borderBottom: `0.5px solid ${t.border}` }}>
       <span className="font-mono text-xs flex-1 min-w-0 truncate" title={filePath} style={{ color: t.text }}>{filePath}</span>
       <label className="flex items-center gap-2 text-[11px]" style={{ color: t.textSec }}>{tx("范围")}
-        <select value={scope} aria-label={tx("追溯范围")} onChange={event => { if (expanded) onCloseExpanded(); setScope(event.target.value as "anchor" | "latest"); }}
+        <select value={scope} aria-label={tx("追溯范围")} onChange={event => { if (expanded) onCloseExpanded(null); setScope(event.target.value as "anchor" | "latest"); }}
           className="text-[11px] px-2 py-1" style={{ color: t.textSec, background: t.inputBg, border: `0.5px solid ${t.inputBorder}`, borderRadius: R - 3 }}>
           <option value="anchor">{tf("截至 {0}",anchor.hash)}</option>
           <option value="latest">{branch ? tf("{0} 分支最新",branch) : tx("HEAD 最新历史")}</option>
@@ -1670,14 +1478,14 @@ function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, onExpand
           </div>
           {mode === "diff" ? diffError ? <div className="flex-1 flex flex-col items-center justify-center gap-2 px-4 text-xs" role="alert" style={{ color: t.red }}>
             <span>{tf("无法读取差异：{0}",diffError)}</span>{retryButton(() => setDetailRetry(value => value+1))}
-          </div> : <CodeDiffSurface key={snapshotKey} filePath={entry?.file.path ?? activeSelection.file} diff={activeDetail?.diff}
+          </div> : <CodeDiffSurface key={detailKey} source={diffSource(repoPath, detailKey, entry?.file.path ?? activeSelection.file)} filePath={entry?.file.path ?? activeSelection.file} diff={activeDetail?.diff}
             additions={activeDetail?.commit.file.additions} deletions={activeDetail?.commit.file.deletions} statusLabel={status[0]} statusColor={status[1]}
             loading={!activeDetail} onExpand={traceFile ? onExpand : undefined}
-            fileActions={entry && <DetailMenuButton label={tx("更多文件操作")} items={[
+            fileActions={entry ? [
               { label: fileManagerActionLabel(), Icon: FolderOpen, onClick: () => onRevealFile(entry.file) },
               { label: tx("复制文件路径"), Icon: Copy, onClick: () => { void copyWithToast(entry.file.path, tx("文件路径")); } },
-            ]} />}
-            diffNotice={activeDetail?.commit.binary ? tx("二进制文件,无法预览") : activeDetail?.commit.oldPath && !activeDetail.diff.includes("@@") ? tx("文件已重命名，内容没有变化") : null} />
+            ] : undefined}
+            diffNotice={traceFile?.diffNotice} />
           : <div className="flex-1 min-h-0 overflow-auto py-2" style={{ background: t.diffBg }}>
             {annotationError ? <div className="px-4 py-5 text-xs" role="alert" style={{ color: t.red }}>{tf("无法读取逐行归属：{0}",annotationError)}{retryButton(() => setDetailRetry(value => value+1))}</div>
             : !activeBlame ? <DiffSkeleton /> : blameNotice ? <div className="h-full flex items-center justify-center text-xs px-4" style={{ color: t.textSec }}>{blameNotice}</div>
@@ -1702,7 +1510,7 @@ function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, onExpand
         </div>}
       </div>
     </div>
-    <DialogPresence>{expanded && traceFile ? <ExpandedDiffDialog files={[traceFile]} file={traceFile} onFileSelect={() => {}} onClose={onCloseExpanded} repoPath={repoPath} /> : null}</DialogPresence>
+    <DialogPresence>{expanded && traceFile ? <ExpandedDiffDialog files={[traceFile]} file={traceFile} sourceKey={detailKey} initialPosition={initialPosition} onFileSelect={() => {}} onClose={onCloseExpanded} repoPath={repoPath} /> : null}</DialogPresence>
   </div>;
 }
 
@@ -1713,8 +1521,8 @@ function stashTitle(stash: Stash) {
 
 type WorkspaceTab = "changes" | "stashes";
 
-function WorkspaceDrawerTabs({ tab, count, onChange }: {
-  tab: WorkspaceTab; count?: number; onChange: (tab: WorkspaceTab) => void;
+function WorkspaceDrawerTabs({ tab, changes, stashes, onChange }: {
+  tab: WorkspaceTab; changes?: number; stashes?: number; onChange: (tab: WorkspaceTab) => void;
 }) {
   return <div className="lk-workspace-tabs" role="tablist" aria-label={tx("工作区")} onKeyDown={(event) => {
     const key = event.key;
@@ -1728,8 +1536,20 @@ function WorkspaceDrawerTabs({ tab, count, onChange }: {
       id={`lk-workspace-tab-${key}`} aria-controls="lk-workspace-tab-panel"
       aria-selected={tab === key} tabIndex={tab === key ? 0 : -1} onClick={() => onChange(key)}>
       {key === "changes" ? tx("改动") : tx("储藏")}
-      {key === "stashes" && count !== undefined && <span className="lk-workspace-tab-count">{count}</span>}
+      {(key === "changes" ? changes : stashes) !== undefined && <span className="lk-workspace-tab-count">
+        {key === "changes" ? changes : stashes}
+      </span>}
     </button>)}
+  </div>;
+}
+
+function WorkspaceMessage({ icon, title, description, clean }: {
+  icon: React.ReactNode; title: string; description?: string; clean?: boolean;
+}) {
+  return <div className="lk-workspace-message" data-clean={clean || undefined}>
+    <span className="lk-workspace-message-icon" aria-hidden="true">{icon}</span>
+    <h3>{title}</h3>
+    {description && <p>{description}</p>}
   </div>;
 }
 
@@ -1759,7 +1579,7 @@ function StashDetail({ stash, files, selectedFile, onFileSelect, onExpand, onApp
   branch, canApply, canDrop, stale, filesLoading, filesError }: {
   stash: Stash; files: CommitFile[]; selectedFile: CommitFile | null;
   onFileSelect: (f: CommitFile | null) => void; onApply: () => void; onDrop: () => void; onRetry: () => void;
-  onExpand?: (trigger: HTMLButtonElement) => void;
+  onExpand?: ExpandDiff;
   repoPath: string; branch: string; canApply: boolean; canDrop: boolean; stale: boolean;
   filesLoading: boolean; filesError?: string;
 }) {
@@ -1823,109 +1643,51 @@ function WorkingFileRow({ file, selected, disabled, onSelect, onStage, onUnstage
   onIgnore?: (event: React.MouseEvent) => void;
   onStage?: () => void; onUnstage?: () => void; onDiscard?: () => void;
 }) {
-  const t = useTheme();
-  const [hovered, setHovered] = useState(false);
-  const statusColor = { modified: t.amber, added: t.green, deleted: t.red, untracked: t.textMuted, renamed: t.amber, conflicted: t.red }[file.status];
   const statusLabel = { modified: "M", added: "A", deleted: "D", untracked: "?", renamed: "R", conflicted: "!" }[file.status];
   const parts = file.path.split("/"), name = parts.pop()!;
-  return (
-    <div className="lk-drawer-file group flex items-center gap-2 px-3 py-2 cursor-pointer transition-colors" data-lk-selected={selected || undefined}
-      style={{ margin: "1px 6px", width: "calc(100% - 12px)",
-        background: selected ? t.rowSelected : hovered ? t.rowHover : "transparent",
-        borderRadius: R - 2 }}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      onContextMenu={disabled ? undefined : onIgnore}
-      onClick={onSelect}>
-      <span className="text-[12px] font-mono font-bold w-3 text-center flex-shrink-0" data-lk-file-status={file.status} style={{ color: statusColor }}>
-        {statusLabel}
-      </span>
-      <div className="lk-drawer-file-label flex flex-col min-w-0 flex-1">
-        <span className="text-[13px] font-semibold truncate" title={file.path} style={{ color: selected ? t.accentFg : t.text }}>{name}</span>
-        {parts.length > 0 && <span className="text-[11px] truncate" style={{ color: t.textMuted }}>{parts.join("/")}</span>}
-        {file.hasStaged && file.hasUnstaged && <span className="text-[11px] truncate" style={{ color: t.amber }}>
+  const discardLabel = file.status === "untracked" ? tx("删除此未跟踪文件") : tx("丢弃此文件的更改");
+  return <div className="lk-work-file" data-lk-selected={selected || undefined}
+    onContextMenu={disabled ? undefined : onIgnore}>
+    <button type="button" className="lk-work-file-select" aria-pressed={selected} title={file.path} onClick={onSelect}>
+      <span className="lk-work-file-status" data-lk-file-status={file.status}>{statusLabel}</span>
+      <span className="lk-work-file-text">
+        <strong>{name}</strong>
+        {parts.length > 0 && <span className="lk-work-file-path">{parts.join("/")}</span>}
+        {file.hasStaged && file.hasUnstaged && <span className="lk-work-file-partial">
           {file.staged ? tx("还有未暂存改动") : tx("部分改动已暂存")}
         </span>}
-      </div>
-      {(
-        <div className="flex items-center gap-1 flex-shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
-          {onIgnore && <button type="button" disabled={disabled} title={tx("在此仓库忽略")} aria-label={tx("在此仓库忽略")}
-            className="flex items-center justify-center w-5 h-5 cursor-pointer"
-            style={{ background: t.inputBg, color: t.textMuted, borderRadius: 6 }}
-            onClick={(e) => { e.stopPropagation(); onIgnore(e); }}><EyeOff size={11} /></button>}
-          {onDiscard && (
-            <button disabled={disabled} onClick={(e) => { e.stopPropagation(); onDiscard(); }}
-              className="flex items-center justify-center w-5 h-5 transition-colors"
-              title={file.status === "untracked" ? tx("删除此未跟踪文件") : tx("丢弃此文件的更改")}
-              style={{ background: t.inputBg, color: t.textMuted, borderRadius: 6 }}
-              onMouseEnter={(e) => { e.currentTarget.style.background = t.red + "25"; e.currentTarget.style.color = t.red; }}
-              onMouseLeave={(e) => { e.currentTarget.style.background = t.inputBg; e.currentTarget.style.color = t.textMuted; }}>
-              <RotateCcw size={10} />
-            </button>
-          )}
-          {onStage && (
-            <button disabled={disabled} title={tx("暂存此文件")} aria-label={tx("暂存此文件")} onClick={(e) => { e.stopPropagation(); onStage(); }}
-              className="flex items-center justify-center w-5 h-5 transition-colors"
-              style={{ background: t.greenBg, color: t.green, borderRadius: 6 }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = t.green + "30")}
-              onMouseLeave={(e) => (e.currentTarget.style.background = t.greenBg)}>
-              <Plus size={10} />
-            </button>
-          )}
-          {onUnstage && (
-            <button disabled={disabled} title={tx("取消暂存此文件")} aria-label={tx("取消暂存此文件")} onClick={(e) => { e.stopPropagation(); onUnstage(); }}
-              className="flex items-center justify-center w-5 h-5 transition-colors"
-              style={{ background: t.redBg, color: t.red, borderRadius: 6 }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = t.red + "25")}
-              onMouseLeave={(e) => (e.currentTarget.style.background = t.redBg)}>
-              <Minus size={10} />
-            </button>
-          )}
-        </div>
-      )}
+      </span>
+    </button>
+    <div className="lk-work-file-actions">
+      {onIgnore && <button type="button" disabled={disabled} title={tx("在此仓库忽略")} aria-label={tx("在此仓库忽略")}
+        onClick={onIgnore}><EyeOff size={13} /></button>}
+      {onDiscard && <button type="button" disabled={disabled} title={discardLabel} aria-label={discardLabel}
+        data-lk-destructive onClick={onDiscard}><RotateCcw size={13} /></button>}
+      {onStage && <button type="button" disabled={disabled} title={tx("暂存此文件")} aria-label={tx("暂存此文件")}
+        onClick={onStage}><Plus size={15} /></button>}
+      {onUnstage && <button type="button" disabled={disabled} title={tx("取消暂存此文件")} aria-label={tx("取消暂存此文件")}
+        onClick={onUnstage}><Minus size={15} /></button>}
     </div>
-  );
+  </div>;
 }
 
 // ─── ChangesPanel ─────────────────────────────────────────────────────────────
 
-function ChangesSectionHeader({ label, count, action, onAction, onReset, disabled }: {
-  label: string; count: number; action: string; onAction: () => void; onReset?: () => void; disabled: boolean;
+function ChangesSectionHeader({ label, count, action, onAction, disabled }: {
+  label: string; count: number; action: string; onAction: () => void; disabled: boolean;
 }) {
-  const t = useTheme();
-  return (
-    <div className="lk-drawer-section flex items-center justify-between px-4 py-2.5 gap-2"
-      style={{ borderBottom: `0.5px solid ${t.border}` }}>
-      <span className="text-[12px] font-semibold flex-1 min-w-0 truncate" style={{ color: t.textMuted }}>
-        {label} <span style={{ color: t.textFaint }}>({count})</span>
-      </span>
-      {onReset && (
-        <button disabled={disabled} onClick={onReset} data-lk-destructive
-          className="text-[12px] px-2 py-0.5 transition-colors cursor-pointer disabled:cursor-not-allowed flex-shrink-0"
-          title={tx("丢弃工作区的所有更改（reset --hard + clean）")}
-          style={{ color: disabled ? t.textMuted : t.red, background: disabled ? t.disabledBg : t.redBg, borderRadius: R - 2,
-            border: `0.5px solid ${disabled ? t.inputBorder : t.red + "33"}` }}>
-          {tx("全部重置")}
-        </button>
-      )}
-      {count > 0 && (
-        <button disabled={disabled} onClick={onAction}
-          className="text-[12px] px-2 py-0.5 transition-colors cursor-pointer disabled:cursor-not-allowed flex-shrink-0"
-          style={{ color: disabled ? t.textMuted : t.textSec, background: disabled ? t.disabledBg : t.inputBg,
-            borderRadius: R - 2, border: `0.5px solid ${t.inputBorder}` }}>
-          {action}
-        </button>
-      )}
-    </div>
-  );
+  return <div className="lk-work-group-heading">
+    <h3>{label} <span>{count}</span></h3>
+    {count > 0 && <button type="button" disabled={disabled} onClick={onAction}>{action}</button>}
+  </div>;
 }
 
-function ChangesPanel({ files, selectedFile, onFileSelect, currentBranch, onStage, onUnstage, busy, operationActive,
+function ChangesPanel({ files, selectedFile, onFileSelect, currentBranch, onStage, onUnstage, busy, operationMessage, unavailable,
   identities, defaultIdentityId, projectKey, onCommit, onConfigureIdentity, onIgnore, onDiscard, onDiscardAll }: {
   files: WorkingFile[]; selectedFile: WorkingFile | null;
   onFileSelect: (f: WorkingFile | null) => void;
   currentBranch: string; busy: boolean;
-  operationActive: boolean;
+  operationMessage?: string; unavailable?: string;
   onStage: (files: string[]) => Promise<void>; onUnstage: (files: string[]) => Promise<void>;
   identities: Identity[]; defaultIdentityId: string; projectKey: string;
   onCommit: (message: string, files: WorkingFile[], identity: Identity | null) => Promise<void>;
@@ -1933,7 +1695,7 @@ function ChangesPanel({ files, selectedFile, onFileSelect, currentBranch, onStag
   onIgnore: (event: React.MouseEvent, file: string) => void;
   onDiscard: (file: string) => void; onDiscardAll: () => void;
 }) {
-  const t = useTheme();
+  const [editingDraft, setEditingDraft] = useState(false);
   const [commitMsg, setCommitMsg] = useState(() => loadCommitDraft(projectKey));
   const [committing, setCommitting] = useState(false);
 
@@ -1969,7 +1731,7 @@ function ChangesPanel({ files, selectedFile, onFileSelect, currentBranch, onStag
   const unstageAll = () => { void onUnstage(staged.map((file) => file.path)); };
   const isSelected = (file: WorkingFile) => !!selectedFile && workingFileKey(selectedFile) === workingFileKey(file);
   const handleCommit = async () => {
-    if (locked || operationActive) return;
+    if (locked || operationMessage) return;
     if (needsIdentity) { onConfigureIdentity(); return; }
     if (!commitMsg.trim() || staged.length === 0) return;
     const submittedDraft = commitMsg;
@@ -1984,100 +1746,77 @@ function ChangesPanel({ files, selectedFile, onFileSelect, currentBranch, onStag
       setCommitting(false);
     }
   };
-  return (
-    <div className="lk-drawer-changes flex-shrink-0 flex flex-col overflow-hidden"
-      style={{ background: t.bgPanel, width: "clamp(260px, 23vw, 300px)",
-        borderRight: `0.5px solid ${t.border}` }}>
-      <div className="flex-shrink-0" style={{ maxHeight: "42%", minHeight: 80, display: "flex", flexDirection: "column", overflow: "hidden" }}>
-        <ChangesSectionHeader label={tx("已暂存")} count={staged.length} action={tx("全部取消")} onAction={unstageAll} disabled={locked} />
-        <div className="overflow-y-auto flex-1 py-1">
-          {staged.length === 0
-            ? <div className="px-4 py-3 text-[12px]" style={{ color: t.textFaint }}>{tx("暂无已暂存的文件")}</div>
-            : staged.map((f) => (
-              <WorkingFileRow key={workingFileKey(f)} file={f} disabled={locked}
-                selected={isSelected(f)}
-                onSelect={() => onFileSelect(isSelected(f) ? null : f)}
-                onUnstage={() => { void onUnstage([f.path]); }} />
-            ))}
+  const messageField = <textarea id="lk-commit-message" value={commitMsg} onChange={e => updateCommitMsg(e.target.value)}
+    aria-label={tx("提交信息")} placeholder={tx("概述这次提交的改动")} rows={2} autoFocus={!files.length && editingDraft} />;
+  const authorField = !needsIdentity && <label className="lk-work-author">
+    <Users size={14} aria-hidden="true" /><span>{tx("提交者")}</span>
+    <select value={identityId} onChange={e => chooseIdentity(e.target.value)} title={tx("该选择会记住到当前项目")}>
+      {identities.map(i => <option key={i.id} value={i.id}>{i.name} · {i.email}</option>)}
+      <option value="">{tx("仓库默认身份")}</option>
+    </select>
+  </label>;
+
+  if (unavailable) return <WorkspaceMessage icon={<AlertCircle />} title={tx("工作区状态不可用")} description={unavailable} />;
+  if (!files.length) {
+    if (operationMessage) return <WorkspaceMessage icon={<GitBranch />} title={tx("仓库操作")} description={operationMessage} />;
+    return <section className="lk-work-idle">
+      <WorkspaceMessage clean icon={<FolderCheck />} title={tx("工作区干净")}
+        description={tx("修改文件后，可以在这里查看差异并暂存。")} />
+      <div className="lk-work-idle-footer">
+        <div className="lk-work-idle-actions">
+          <button type="button" aria-expanded={editingDraft} aria-controls={editingDraft ? "lk-work-draft" : undefined} onClick={() => setEditingDraft(open => !open)}>
+            <Pencil size={14} aria-hidden="true" />{editingDraft ? tx("收起草稿") : commitMsg ? tx("编辑提交草稿") : tx("写提交草稿")}
+            <ChevronDown size={13} aria-hidden="true" />
+          </button>
+          {needsIdentity && <button type="button" disabled={locked} onClick={onConfigureIdentity}>
+            <Users size={14} aria-hidden="true" />{tx("配置提交者身份")}
+          </button>}
         </div>
+        {editingDraft && <div className="lk-work-draft" id="lk-work-draft">{messageField}{authorField}</div>}
       </div>
-
-      <div className="flex-1 flex flex-col overflow-hidden" style={{ borderTop: `0.5px solid ${t.border}` }}>
-        <ChangesSectionHeader label={tx("未暂存")} count={unstaged.length} action={tx("全部暂存")} onAction={stageAll} disabled={locked}
-          onReset={!operationActive && files.length > 0 ? onDiscardAll : undefined} />
-        <div className="overflow-y-auto flex-1 py-1">
-          {unstaged.length === 0
-            ? <div className="px-4 py-3 text-[12px]" style={{ color: t.textFaint }}>{files.length ? tx("所有文件已暂存") : tx("工作区没有改动")}</div>
-            : unstaged.map((f) => (
-              <WorkingFileRow key={workingFileKey(f)} file={f} disabled={locked}
-                selected={isSelected(f)}
-                onSelect={() => onFileSelect(isSelected(f) ? null : f)}
-                onIgnore={f.status === "untracked" ? (event) => onIgnore(event, f.path) : undefined}
-                onStage={() => { void onStage([f.path]); }}
-                onDiscard={operationActive || (f.hasStaged && staged.some((row) => row.path === f.path && (row.status === "added" || row.status === "renamed"))) ? undefined : () => onDiscard(f.path)} />
-            ))}
-        </div>
-      </div>
-
-      {/* Commit area */}
-      <div className="lk-drawer-composer flex-shrink-0 p-3" style={{ borderTop: `0.5px solid ${t.border}` }}>
-        {operationActive ? <p className="text-xs leading-5" style={{ color: t.textSec }}>
-          {tx("仓库有未完成的操作。解决冲突并暂存后，通过上方操作栏继续；普通提交草稿会保留。")}
-        </p> : <>
-        <div className="text-[11px] mb-2 leading-5" style={{ color: t.textMuted }} aria-live="polite">
-          <div>{tf("本次提交 {0} 个文件", staged.length)}</div>
-          {unstaged.length > 0 && <div>{tf("{0} 个文件的未暂存改动会保留", unstaged.length)}</div>}
-        </div>
-        <textarea value={commitMsg} onChange={(e) => updateCommitMsg(e.target.value)}
-          placeholder={tx("提交信息（必填）")} rows={3}
-          className="w-full resize-none text-xs p-2.5 transition-colors"
-          style={{ background: t.inputBg, color: t.text, fontFamily: "inherit",
-            borderRadius: R - 2, border: `0.5px solid ${t.inputBorder}` }} />
-
-        {/* Committer — defaults to the default identity */}
-        <div className="lk-drawer-identity flex items-center gap-2 mt-2">
-          <span className="text-[11px] flex-shrink-0" style={{ color: t.textMuted }}>{tx("提交者")}</span>
-          {needsIdentity ? (
-            <span className="text-[11px] truncate" style={{ color: t.textMuted }}>{tx("还没有提交者身份")}</span>
-          ) : (
-            <select value={identityId} onChange={(e) => chooseIdentity(e.target.value)}
-              title={tx("该选择会记住到当前项目")}
-              className="flex-1 min-w-0 text-[11px] px-2 py-1.5 outline-none cursor-pointer"
-              style={{ background: t.inputBg, color: t.text, border: `0.5px solid ${t.inputBorder}`, borderRadius: R - 3 }}>
-              {identities.map((i) => (
-                <option key={i.id} value={i.id}>{i.name} · {i.email}</option>
-              ))}
-              <option value="">{tx("仓库默认身份")}</option>
-            </select>
-          )}
-        </div>
-
-        <button {...press(handleCommit)} disabled={commitDisabled}
-          title={needsIdentity ? tx("请先在设置中配置提交者身份") : undefined}
-          className="gk-primary-sweep w-full mt-2 py-2 text-xs font-semibold transition-all duration-150 cursor-pointer"
-          style={{
-            background: commitDisabled ? t.disabledBg : t.accent,
-            color: commitDisabled ? t.textMuted : "#fff",
-            borderRadius: R - 2, border: `0.5px solid ${t.inputBorder}`,
-            cursor: commitDisabled ? "not-allowed" : "pointer",
-          }}
-          onMouseEnter={(e) => { if (!commitDisabled) e.currentTarget.style.opacity = "0.88"; }}
-          onMouseLeave={(e) => { e.currentTarget.style.opacity = "1"; }}>
-          <span className="flex items-center justify-center gap-1.5">
-            {needsIdentity ? <Users size={11} aria-hidden="true" /> : <GitCommit size={11} className={committing ? "animate-spin" : undefined} />}
-            {committing ? tx("提交中…") : needsIdentity ? tx("先配置提交者身份") : tf("提交到 {0}", currentBranch)}
-            {staged.length > 0 && !committing && !needsIdentity && (
-              <span className="ml-1 px-1.5 py-px rounded text-[11px]"
-                style={{ background: "rgba(255,255,255,0.2)" }}>
-                {staged.length}
-              </span>
-            )}
-          </span>
-        </button>
-        </>}
-      </div>
+    </section>;
+  }
+  return <aside className="lk-work-sidebar" aria-label={tx("工作区改动")}>
+    <div className="lk-work-groups">
+      <section>
+        <ChangesSectionHeader label={tx("未暂存")} count={unstaged.length} action={tx("全部暂存")} onAction={stageAll} disabled={locked} />
+        {unstaged.map(f => (
+          <WorkingFileRow key={workingFileKey(f)} file={f} disabled={locked} selected={isSelected(f)}
+            onSelect={() => onFileSelect(isSelected(f) ? null : f)}
+            onIgnore={f.status === "untracked" ? event => onIgnore(event, f.path) : undefined}
+            onStage={() => { void onStage([f.path]); }}
+            onDiscard={operationMessage || (f.hasStaged && staged.some(row => row.path === f.path && (row.status === "added" || row.status === "renamed"))) ? undefined : () => onDiscard(f.path)} />
+        ))}
+      </section>
+      <section>
+        <ChangesSectionHeader label={tx("已暂存")} count={staged.length} action={tx("全部取消暂存")} onAction={unstageAll} disabled={locked} />
+        {staged.map(f => (
+          <WorkingFileRow key={workingFileKey(f)} file={f} disabled={locked} selected={isSelected(f)}
+            onSelect={() => onFileSelect(isSelected(f) ? null : f)} onUnstage={() => { void onUnstage([f.path]); }} />
+        ))}
+      </section>
+      {!operationMessage && <button className="lk-work-reset" type="button" disabled={locked} onClick={onDiscardAll}
+        data-lk-destructive title={tx("丢弃工作区的所有更改（reset --hard + clean）")}>
+        <RotateCcw size={12} aria-hidden="true" />{tx("重置工作区…")}
+      </button>}
     </div>
-  );
+    <div className="lk-work-composer">
+      {operationMessage ? <p className="lk-work-hint" role="status">{operationMessage}</p> : <>
+        <div className="lk-work-composer-heading">
+          <label htmlFor="lk-commit-message">{tx("提交信息")}</label>
+          <span aria-live="polite">{tf("本次提交 {0} 个文件", staged.length)}</span>
+        </div>
+        {messageField}
+        {staged.length > 0 && unstaged.length > 0 && <p className="lk-work-hint">{tf("{0} 个文件的未暂存改动会保留", unstaged.length)}</p>}
+        {authorField}
+        <button type="button" className="lk-work-submit" {...press(handleCommit)} disabled={commitDisabled}
+          data-setup={needsIdentity || undefined} title={needsIdentity ? tx("请先在设置中配置提交者身份") : undefined}>
+          {needsIdentity ? <Users size={14} aria-hidden="true" /> : <GitCommit size={15} aria-hidden="true" />}
+          <span>{committing ? tx("提交中…") : needsIdentity ? tx("配置提交者身份") : tf("提交到 {0}", currentBranch)}</span>
+        </button>
+      </>}
+    </div>
+  </aside>;
 }
 
 // ─── WorkingFileDiff ──────────────────────────────────────────────────────────
@@ -2106,13 +1845,9 @@ function WorkingFileDiff({ file, repoPath }: { file: WorkingFile; repoPath: stri
     : file.status === "renamed" && file.diff !== undefined && !file.diff.includes("@@") ? tx("文件已重命名，内容没有变化")
     : null;
 
-  const changeRows = useMemo(() => file.diff ? parseDiffRows(file.diff.split("\n")) : [], [file.diff]);
-  const additions = changeRows.filter((row) => row.kind === "add").length;
-  const deletions = changeRows.filter((row) => row.kind === "del").length;
-
   return (
-    <CodeDiffSurface key={`${repoPath}:${file.path}:${file.staged}:${file.status}`} filePath={file.path} diff={file.diff}
-      additions={file.diff ? additions : undefined} deletions={file.diff ? deletions : undefined}
+    <CodeDiffSurface key={`${repoPath}:${file.path}:${file.staged}:${file.status}`} source={diffSource(repoPath, workingFileKey(file), file.path)} filePath={file.path} diff={file.diff}
+      countChanges
       statusLabel={statusLabel} statusColor={statusColor}
       toolbar={<div className="flex items-center justify-between gap-3 px-4 py-2 text-[12px]" style={{ color: t.textMuted, borderBottom: `0.5px solid ${t.border}` }}>
         <span>{file.staged ? tx("本次提交的改动") : tx("尚未加入提交的改动")}</span>
@@ -5277,6 +5012,7 @@ export default function App() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailClosing, setDetailClosing] = useState(false); // keep mounted for the exit slide
   const [diffExpanded, setDiffExpanded] = useState(false);
+  const diffExpandPositionRef = useRef<DiffPosition | null>(null);
   const diffExpandTriggerRef = useRef<HTMLButtonElement | null>(null);
   const detailPanelRef = useRef<HTMLDivElement>(null);
   const detailTriggerRef = useRef<HTMLElement | null>(null);
@@ -5290,20 +5026,26 @@ export default function App() {
   };
   const exitFileTrace = () => {
     setDiffExpanded(false); setFileTrace(null);
-    requestAnimationFrame(() => detailPanelRef.current?.querySelector<HTMLButtonElement>("[data-gk-file-trace]")?.focus());
+    requestAnimationFrame(() => {
+      const panel = detailPanelRef.current;
+      (panel?.querySelector<HTMLButtonElement>("[data-gk-file-trace]") ?? panel?.querySelector<HTMLButtonElement>(".gk-diff-surface .gk-detail-menu > button"))?.focus({ preventScroll: true });
+    });
   };
   useEffect(() => { setFileTrace(null); setDiffExpanded(false); }, [activeProject?.path, selectedCommit?.fullHash, workspaceTab, selectedStash?.hash]);
-  const openExpandedDiff = (trigger: HTMLButtonElement) => {
+  const openExpandedDiff: ExpandDiff = (trigger, position) => {
     diffExpandTriggerRef.current = trigger;
+    diffExpandPositionRef.current = position;
     setDiffExpanded(true);
   };
-  const closeExpandedDiff = () => {
+  const closeExpandedDiff: CloseDiff = position => {
     setDiffExpanded(false);
     requestAnimationFrame(() => {
-      const trigger = diffExpandTriggerRef.current?.isConnected
-        ? diffExpandTriggerRef.current
-        : document.querySelector<HTMLButtonElement>("[data-gk-expand-diff]");
-      trigger?.focus();
+      const readers = detailPanelRef.current?.querySelectorAll<HTMLElement>("[data-diff-scroll]");
+      const inline = Array.from(readers ?? []).find(el => el.offsetHeight && el.dataset.diffSource === position?.source);
+      restoreDiffPosition(inline ?? null, position);
+      const trigger = inline?.closest(".gk-diff-surface")?.querySelector<HTMLButtonElement>("[data-gk-expand-diff]")
+        ?? (diffExpandTriggerRef.current?.isConnected ? diffExpandTriggerRef.current : detailPanelRef.current?.querySelector<HTMLButtonElement>("[data-gk-expand-diff]"));
+      trigger?.focus({ preventScroll: true });
     });
   };
   const [gitBusy, setGitBusy] = useState<null | "fetch" | "pull" | "push">(null);
@@ -5332,7 +5074,7 @@ export default function App() {
   // Working-tree state is intentionally separate from the heavy history cache:
   // it can paint as soon as `git status` finishes, without waiting for the graph.
   const [workingSnapshot, setWorkingSnapshot] = useState<{ path: string; files: WorkingFile[]; changedPaths?: string[] } | null>(null);
-  const workingPreviewContext = useRef<{ path?: string; visible: boolean }>({ visible: false });
+  const workingPreviewContext = useRef<{ path?: string; visible: boolean; empty: boolean }>({ visible: false, empty: true });
   const workingCache = useRef<Map<string, WorkingFile[]>>(new Map());
   // A background overview read must not replace a newer watched status, even
   // after that repository moves from active to the warm watcher slot.
@@ -5686,19 +5428,6 @@ export default function App() {
       .catch(() => { if (!cancelled) setMergeToolReady(false); });
     return () => { cancelled = true; };
   }, [path, recoverableOperation, settingsOpen]);
-
-  // Every watcher snapshot can carry new file contents even when XY is unchanged.
-  // Keep the selected source, discard its old preview, and guard late responses.
-  useEffect(() => {
-    const entering = workingPreviewContext.current.path !== path || !workingPreviewContext.current.visible;
-    workingPreviewContext.current = { path, visible: viewChanges };
-    const selected = selectedWorkingRef.current;
-    if (!selected || !viewChanges || !workingSnapshot || workingSnapshot.path !== path) return;
-    if (!entering && !shouldRefreshWorkingFile(selected, workingSnapshot.changedPaths)) return;
-    const fresh = workingSnapshot.files.find((file) => workingFileKey(file) === workingFileKey(selected));
-    void selectWorkingFile(fresh ?? null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workingSnapshot, path, viewChanges]);
 
   // ── resource-bounded working-tree monitor ────────────────────────────────
   // Native notifications are the primary signal. We keep at most the active
@@ -6587,6 +6316,21 @@ export default function App() {
       .catch(error => toast.error(String(error)));
   }, [mrNotifications, reviewSound, reviewTone]);
   const mr = useMergeRequests({url: glabInstance, credentialRevision, language});
+  const worktreeVisible = detailOpen && viewChanges && mr.selectedId === null;
+  useEffect(() => {
+    const previous = workingPreviewContext.current;
+    const entering = previous.path !== path || !previous.visible || previous.empty;
+    workingPreviewContext.current = { path, visible: worktreeVisible, empty: activeWorking.length === 0 };
+    if (!worktreeVisible || !path) return;
+    const selected = selectedWorkingRef.current;
+    // A watcher can report new contents with the same status. Only reload the affected preview.
+    if (!entering && (!selected || workingSnapshot?.path !== path || !shouldRefreshWorkingFile(selected, workingSnapshot.changedPaths))) return;
+    const sameSource = selected && activeWorking.find(file => workingFileKey(file) === workingFileKey(selected));
+    const next = sameSource ?? activeWorking.find(file => file.path === selected?.path)
+      ?? (entering ? activeWorking.find(file => !file.staged) ?? activeWorking[0] : undefined);
+    if (selected || next) void selectWorkingFile(next ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workingSnapshot, path, worktreeVisible, activeWorking.length]);
   const [githubSelected, setGithubSelected] = useState(false);
   const openGithubInbox = useRef(() => {});
   openGithubInbox.current = () => { setGithubSelected(true); mr.openList(); };
@@ -7166,7 +6910,8 @@ export default function App() {
     setSelectedStash(null); setSelectedStashFile(null); setSelectedCommit(null);
     setWorkspaceTab("changes"); openDetail();
     const conflict = activeWorking.find((file) => file.status === "conflicted");
-    void selectWorkingFile(conflict ?? null);
+    if (worktreeVisible) void selectWorkingFile(conflict ?? null);
+    else setSelectedWorkingFile(conflict ?? null);
   };
   openOperationChangesRef.current = openOperationChanges;
   const mergeSources = [...new Set([
@@ -7478,15 +7223,22 @@ export default function App() {
 
   const stashFilesCurrent = stashFilesRead?.path === path && stashFilesRead?.hash === selectedStash?.hash ? stashFilesRead : null;
   const stashActionsAvailable = selectedStashListed && !switching && !gitBusy && !busyLabel && !stashBusy && !confirmState;
+  const worktreeUnavailable = errored ? loadError?.msg || tx("读取仓库失败")
+    : !gitAvailable ? tx("此项目尚未初始化 Git") : undefined;
+  const compactWorkspace = viewChanges ? changesCount === 0 || !!worktreeUnavailable
+    : workspaceTab === "stashes" && stashEntries?.length === 0 && !stashSnapshot?.error;
+  const operationMessage = activeRepoOperation ? tx("仓库有未完成的操作。解决冲突并暂存后，通过上方操作栏继续；普通提交草稿会保留。")
+    : !operationKnown ? (repoOperation?.path === path && repoOperation?.error
+      ? tf("无法读取仓库操作状态：{0}", translateNativeMessage(repoOperation.error)) : tx("正在检查 Git 操作状态…")) : undefined;
   const detailPanel = (detailOpen || detailClosing) && dataReady ? (
               <div ref={detailPanelRef} className={`gk-detail-panel absolute top-0 bottom-0 right-0 flex flex-col overflow-hidden ${detailOpen ? "gk-panel-in" : "gk-panel-out"}`}
-                data-tracing={!!fileTrace}
+                data-tracing={!!fileTrace} data-workspace={workspaceTab || undefined} data-compact={compactWorkspace || undefined}
                 onAnimationEnd={event => {
                   if (event.target === event.currentTarget && event.animationName === "gk-panel-out" && !detailOpen) {
                     setDetailClosing(false); setFileTrace(null);
                   }
                 }}
-                style={{ width: "min(1120px, 100%)", background: theme.bgPanel,
+                style={{ width: workspaceTab ? undefined : "min(1120px, 100%)", background: theme.bgPanel,
                   "--gk-detail-hover": theme.rowHover,
                   // Above the timeline's hover popovers (ref chips use z-index 50),
                   // so an expanded branch-ref overlay never bleeds over the panel.
@@ -7501,7 +7253,11 @@ export default function App() {
                     <button type="button" data-gk-exit-trace onClick={exitFileTrace} className="gk-detail-icon flex items-center gap-1.5 px-2 py-1 text-xs cursor-pointer" style={{ color: theme.textMuted, borderRadius: R - 3 }}>
                       <ChevronLeft size={14} />{tx("退出追溯")}
                     </button><span className="text-xs font-medium ml-2" style={{ color: theme.text }}>{tx("文件追溯")}</span>
-                  </> : workspaceTab ? <WorkspaceDrawerTabs tab={workspaceTab} count={stashEntries?.length} onChange={setWorkspaceTab} />
+                  </> : workspaceTab ? <>
+                    <h2 className="lk-workspace-title"><FolderGit2 size={17} aria-hidden="true" />{tx("工作区")}</h2>
+                    <WorkspaceDrawerTabs tab={workspaceTab} changes={worktreeUnavailable ? undefined : changesCount}
+                      stashes={stashEntries?.length} onChange={setWorkspaceTab} />
+                  </>
                     : selectedCommit && !selectedStash ? <span className="text-xs px-2 py-1" style={{ color: theme.textMuted }}>{tx("提交详情")}</span> : <button {...press(closeDetail)}
                     className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium cursor-pointer"
                     style={{ color: theme.textMuted, borderRadius: R - 3 }}
@@ -7510,6 +7266,10 @@ export default function App() {
                     <ChevronLeft size={14} /> {tx("返回")}
                   </button>}
                   <div className="flex-1" />
+                  {workspaceTab && !fileTrace && <div className="lk-workspace-location">
+                    <span title={activeProject?.name}>{activeProject?.name}</span>
+                    {currentBranch && <><GitBranch size={13} aria-hidden="true" /><bdi title={currentBranch}>{currentBranch}</bdi></>}
+                  </div>}
                   <button {...press(closeDetail)} className="p-1.5 cursor-pointer" aria-label={workspaceTab ? tx("关闭工作区") : tx("关闭提交详情")} title={tx("关闭")}
                     style={{ color: theme.textMuted, borderRadius: R - 3 }}
                     onMouseEnter={(e) => (e.currentTarget.style.background = theme.inputBg)}
@@ -7529,7 +7289,7 @@ export default function App() {
                         projectKey={path ?? ""}
                         onCommit={doCommit}
                         onConfigureIdentity={openIdentitySettings}
-                        operationActive={!operationKnown || !!activeRepoOperation}
+                        unavailable={worktreeUnavailable} operationMessage={operationMessage}
                         busy={!!gitBusy || !!busyLabel || confirmBusy}
                         onStage={(files) => doStage(files, true)}
                         onUnstage={(files) => doStage(files, false)}
@@ -7537,15 +7297,11 @@ export default function App() {
                         onDiscard={doDiscardFile}
                         onDiscardAll={doDiscardAll}
                         />
-                      {selectedWorkingFile ? (
+                      {!worktreeUnavailable && changesCount > 0 && (selectedWorkingFile ? (
                         <WorkingFileDiff file={selectedWorkingFile} repoPath={isReal ? path ?? "" : ""} />
                       ) : (
-                        <div className="flex-1 flex flex-col items-center justify-center gap-2"
-                          style={{ background: theme.bgPanel, color: theme.textFaint }}>
-                          <FileText size={32} opacity={0.18} />
-                          <span className="text-xs">{tx("选择一个文件查看差异")}</span>
-                        </div>
-                      )}
+                        <WorkspaceMessage icon={<FileText />} title={tx("选择一个文件查看差异")} />
+                      ))}
                     </>
                   ) : workspaceTab === "stashes" ? (
                     stashSnapshot?.error ? <div className="lk-stash-placeholder" role="alert">
@@ -7557,11 +7313,8 @@ export default function App() {
                     </div> : !stashEntries ? <div className="lk-stash-placeholder" role="status" aria-busy="true">
                       <Skeleton width={150} height={14} color={theme.rowHover} />
                       <span>{tx("正在读取储藏…")}</span>
-                    </div> : stashEntries.length === 0 ? <div className="lk-stash-placeholder">
-                      <Layers size={23} aria-hidden="true" />
-                      <strong>{tx("暂无储藏")}</strong>
-                      <span>{tx("在更多操作中选择「储藏改动」保存工作区。")}</span>
-                    </div> : <>
+                    </div> : stashEntries.length === 0 ? <WorkspaceMessage icon={<Layers />} title={tx("暂无储藏")}
+                      description={tx("在更多操作中选择「储藏改动」保存工作区。")} /> : <>
                       <StashList entries={stashEntries} selected={selectedStash} onSelect={(entry) => { void openStash(entry); }} />
                       {selectedStash ? <StashDetail stash={selectedStash} files={selectedStash.files}
                         selectedFile={selectedStashFile} onFileSelect={selectStashFile} onExpand={openExpandedDiff}
@@ -7593,7 +7346,7 @@ export default function App() {
                     </div>
                     {fileTrace && isReal && path && <FileTracePanel key={`${path}:${fileTrace.anchor}:${fileTrace.file}`}
                       repoPath={path} anchor={selectedCommit} filePath={fileTrace.file} branch={currentBranch}
-                      expanded={diffExpanded} onExpand={openExpandedDiff} onCloseExpanded={closeExpandedDiff}
+                      expanded={diffExpanded} initialPosition={diffExpandPositionRef.current} onExpand={openExpandedDiff} onCloseExpanded={closeExpandedDiff}
                       onRevealFile={revealCommitFile} />}
                     </>
                   ) : (
@@ -7671,12 +7424,13 @@ export default function App() {
   // Toggle the workspace drawer; a file selection always opens the changes tab.
   const openChangesPanel = (filePath?: string) => {
     if (!filePath && changesDrawerOpen) { closeDetail(); return; }
-    if (!changesDrawerOpen || !viewChanges) {
-      mr.backWorkspace(); setWorkspaceTab("changes"); setSelectedWorkingFile(null);
+    const file = filePath
+      ? activeWorking.find(f => f.path === filePath && !f.staged) ?? activeWorking.find(f => f.path === filePath)
+      : undefined;
+    if (!worktreeVisible) {
+      mr.backWorkspace(); setWorkspaceTab("changes"); setSelectedWorkingFile(file ?? null);
       openDetail();
-    }
-    const file = filePath ? activeWorking.find((f) => f.path === filePath && !f.staged) ?? activeWorking.find((f) => f.path === filePath) : undefined;
-    if (file) void selectWorkingFile(file);
+    } else if (file) void selectWorkingFile(file);
   };
   const openStashList = () => {
     mr.backWorkspace();
@@ -7909,11 +7663,11 @@ export default function App() {
 
         <DialogPresence>{diffExpanded && detailOpen && !viewChanges && !fileTrace ? (
           selectedStash && selectedStashFile
-            ? <ExpandedDiffDialog files={selectedStash.files} file={selectedStashFile}
+            ? <ExpandedDiffDialog files={selectedStash.files} file={selectedStashFile} sourceKey={selectedStash.hash} initialPosition={diffExpandPositionRef.current}
                 onFileSelect={selectStashFile} onClose={closeExpandedDiff}
                 repoPath={isReal ? path ?? "" : ""} />
             : selectedCommit && selectedFile
-              ? <ExpandedDiffDialog files={selectedCommit.files} file={selectedFile}
+              ? <ExpandedDiffDialog files={selectedCommit.files} file={selectedFile} sourceKey={selectedCommit.fullHash} initialPosition={diffExpandPositionRef.current}
                   onFileSelect={selectDetailFile} onClose={closeExpandedDiff}
                   repoPath={isReal ? path ?? "" : ""} />
               : null

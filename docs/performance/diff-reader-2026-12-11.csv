@@ -1,0 +1,27 @@
+engine,fixture,version,round,first_code_ms,first_syntax_ms,full_syntax_worker_ms,expand_ms,switch_to_split_ms,scroll_frame_p95_ms
+macOS WKWebView,2000-line patch / 100 hunks,before,1,165,8304,8122,478,510,34
+macOS WKWebView,2000-line patch / 100 hunks,after,1,193,1400,4779,334,140,19
+macOS WKWebView,2000-line patch / 100 hunks,after,2,190,1356,4765,328,138,20
+macOS WKWebView,2000-line patch / 100 hunks,before,2,161,8328,8140,491,490,35
+macOS WKWebView,2000-line patch / 100 hunks,before,3,209,8469,8284,473,515,36
+macOS WKWebView,2000-line patch / 100 hunks,after,3,239,1369,4802,346,154,29
+Chromium,140836a src-tauri/src/git.rs,before,1,63.5,133,85,36.8,36.3,16.8
+Chromium,2000-line patch / 100 hunks,before,1,131.3,2243,2123,215.9,240.7,33.4
+Chromium,140836a src-tauri/src/git.rs,after,1,47.4,125,78,24.8,32.6,16.7
+Chromium,2000-line patch / 100 hunks,after,1,129.4,273,807,116.2,45.4,16.8
+Chromium,140836a src-tauri/src/git.rs,after,2,44.4,122,73,27.4,31.4,16.8
+Chromium,2000-line patch / 100 hunks,after,2,121.5,251,801,118.8,46.5,16.7
+Chromium,140836a src-tauri/src/git.rs,before,2,44.6,124,76,27.6,29.2,16.8
+Chromium,2000-line patch / 100 hunks,before,2,115.7,2234,2106,204.5,239.2,33.4
+Chromium,140836a src-tauri/src/git.rs,before,3,46.4,124,80,27.6,29.4,16.8
+Chromium,2000-line patch / 100 hunks,before,3,127.1,2272,2129,208,253,33.4
+Chromium,140836a src-tauri/src/git.rs,after,3,49.2,117,76,26.8,34.6,16.8
+Chromium,2000-line patch / 100 hunks,after,3,124.1,275,822,118.1,29.9,16.7
+Chromium,140836a src-tauri/src/git.rs,after,4,45.2,112,73,27,25,16.8
+Chromium,2000-line patch / 100 hunks,after,4,113.2,247,796,115.5,45,16.8
+Chromium,140836a src-tauri/src/git.rs,before,4,46.9,114,76,27.1,30.7,16.7
+Chromium,2000-line patch / 100 hunks,before,4,124.6,2221,2095,201,262,33.4
+Chromium,140836a src-tauri/src/git.rs,before,5,45.3,113,74,39,30.5,16.8
+Chromium,2000-line patch / 100 hunks,before,5,117.2,2202,2076,198.3,251.7,33.4
+Chromium,140836a src-tauri/src/git.rs,after,5,42.5,122,72,26.4,28.6,16.7
+Chromium,2000-line patch / 100 hunks,after,5,127.8,272,846,118.9,30.5,16.8

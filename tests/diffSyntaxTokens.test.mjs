@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compactSyntaxTokens } from '../src/diffSyntaxTokens.ts';
+import { compactSyntaxTokens, fitsDiffSyntaxLimit } from '../src/diffSyntaxTokens.ts';
+
+test('oversized text is rejected before scanning more rows or constructing a syntax cache key', () => {
+  assert.equal(fitsDiffSyntaxLimit([{ text: 'a'.repeat(300_000) }]), true);
+  assert.equal(fitsDiffSyntaxLimit([{ text: 'a'.repeat(300_000) }, { text: 'b' },
+    { get text() { throw Error('read beyond the syntax limit'); } }]), false);
+});
 
 test('merges default-color tokens without dropping text', () => {
   const input = [

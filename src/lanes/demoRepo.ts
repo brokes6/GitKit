@@ -24,11 +24,11 @@ export function createDemoRepo(): DemoRepo {
   seq = 0;
   const commits: LaneCommit[] = [];
   let minutes = 60 * 24 * 9;
-  const add = (parent: string | undefined, message: string, author = 0): string => {
+  const add = (parent: string | undefined, message: string, author = 0, mergedParent?: string): string => {
     const h = hash();
     minutes -= 37 + (seq % 5) * 23;
     commits.push({ hash: h, short: h.slice(0, 7), message, ...AUTHORS[author % AUTHORS.length],
-      date: new Date(now - minutes * 60000).toISOString(), parents: parent ? [parent] : [] });
+      date: new Date(now - minutes * 60000).toISOString(), parents: parent ? [parent, ...(mergedParent ? [mergedParent] : [])] : [] });
     return h;
   };
   const line = (from: string | undefined, messages: string[], author = 0) => {
@@ -47,7 +47,8 @@ export function createDemoRepo(): DemoRepo {
   const lanes = line(m3, ["lanes: stack model", "lanes: lane layout", "lanes: capsule switcher", "lanes: branch tree", "lanes: base strip"]);
   const dock = line(lanes, ["dock: segmented bar", "dock: create branch popover", "dock: project menu"], 1);
   const scroll = line(m3, ["fix: virtualize long diffs", "fix: scroll restoration on refresh"], 2);
-  const main = line(m3, ["Bump dependencies"], 0);
+  const main = add(line(m3, ["Bump dependencies"]), "Merge branch 'fix/scroll' into 'main'", 0, scroll);
+  const scrollTip = add(scroll, "fix: keep the active file in view after switching projects", 2);
 
   const branch = (name: string, head: string, extra: Partial<LaneBranch> = {}): LaneBranch =>
     ({ name, head, current: false, ahead: 0, behind: 0, upstream: `origin/${name}`, ...extra });
@@ -60,9 +61,9 @@ export function createDemoRepo(): DemoRepo {
       branch("auth/tokens", auth),
       branch("auth/oauth", oauth, { ahead: 3, upstream: undefined }),
       branch("auth/oauth-ui", oauthUi, { upstream: undefined }),
-      branch("feat/lanes", lanes, { ahead: 2 }),
-      branch("feat/lanes-dock", dock, { current: true, upstream: undefined }),
-      branch("fix/scroll", scroll),
+      branch("feature/workspace/history/branch-lanes", lanes, { ahead: 2 }),
+      branch("feature/workspace/history/commit-inspector", dock, { current: true, upstream: undefined }),
+      branch("fix/scroll", scrollTip),
     ],
   };
 }

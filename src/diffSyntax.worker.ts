@@ -2,7 +2,7 @@ import { createHighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import { DIFF_LANGUAGES, grammarIdForDiffLanguage, languageForDiffPath } from "./diffLanguages";
 import type { DiffLanguage } from "./diffLanguages";
-import { compactSyntaxTokens } from "./diffSyntaxTokens";
+import { compactSyntaxTokens, fitsDiffSyntaxLimit } from "./diffSyntaxTokens";
 import type { SyntaxToken } from "./diffSyntaxTokens";
 
 type DiffKind = "add" | "del" | "ctx" | "hunk" | "meta";
@@ -61,39 +61,61 @@ function themeFor(p: SyntaxPalette) {
 async function tokenizeRows(rows: DiffLine[], lang: string, theme: string, baseColor: string, id: number,
   highlighter: Awaited<typeof highlighterPromise>): Promise<Token[][] | null> {
   const result: Token[][] = Array.from({ length: rows.length }, () => []);
+  const previewEnd = rows.length > 240 ? 64 : 0;
+  let previewSent = !previewEnd;
+  const publishPreview = (processed: number) => {
+    if (!previewSent && processed >= previewEnd && !cancelled.has(id)) {
+      self.postMessage({ id, type: "preview", tokens: result.slice(0, previewEnd) });
+      previewSent = true;
+    }
+  };
+  let lastYield = performance.now();
   let start = 0;
   while (start < rows.length) {
     if (cancelled.has(id)) return null;
-    if (rows[start].kind === "hunk" || rows[start].kind === "meta") { start++; continue; }
-    let end = start;
-    while (end < rows.length && rows[end].kind !== "hunk" && rows[end].kind !== "meta") end++;
-    for (const side of ["old", "new"] as const) {
-      if (cancelled.has(id)) return null;
-      const indexes: number[] = [];
-      for (let index = start; index < end; index++) {
-        if (rows[index].kind === "ctx" || rows[index].kind === (side === "old" ? "del" : "add")) indexes.push(index);
-      }
-      if (!indexes.length) continue;
-      let grammarState: Parameters<typeof highlighter.codeToTokensBase>[1]["grammarState"];
-      for (let from = 0; from < indexes.length; from += 100) {
-        if (cancelled.has(id)) return null;
-        const chunk = indexes.slice(from, from + 100);
-        const code = chunk.map((index) => rows[index].text).join("\n");
-        const tokens = highlighter.codeToTokensBase(code, {
-          lang, theme, grammarState, tokenizeMaxLineLength: 10_000, tokenizeTimeLimit: 100,
-        });
-        grammarState = highlighter.getLastGrammarState(tokens);
-        chunk.forEach((index, position) => {
-          const lineTokens = tokens[position] ?? [];
-          // Keep diff text authoritative if a grammar changes whitespace handling.
-          if (lineTokens.map((token) => token.content).join("") !== rows[index].text) return;
-          result[index] = compactSyntaxTokens(lineTokens, baseColor);
-        });
-        // Let newer file selections cancel before processing the next chunk.
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }
+    if (rows[start].kind === "hunk" || rows[start].kind === "meta") { publishPreview(++start); continue; }
+    let end = start, hasDeletions = false;
+    while (end < rows.length && rows[end].kind !== "hunk" && rows[end].kind !== "meta") {
+      if (rows[end].kind === "del") hasDeletions = true;
+      end++;
     }
-    start = end;
+    let firstChange = start;
+    while (firstChange < end && rows[firstChange].kind === "ctx") firstChange++;
+    type GrammarState = Parameters<typeof highlighter.codeToTokensBase>[1]["grammarState"];
+    const states: { old?: GrammarState; new?: GrammarState } = {};
+    while (start < end) {
+      const shared = start < firstChange;
+      let stop = shared ? firstChange : end;
+      if (!previewSent && start < previewEnd) stop = Math.min(stop, previewEnd);
+      for (const side of ["old", "new"] as const) {
+        if (side === "old" && (shared || !hasDeletions)) continue;
+        const indexes: number[] = [];
+        for (let i = start; i < stop; i++) {
+          if (rows[i].kind === "ctx" || rows[i].kind === (side === "old" ? "del" : "add")) indexes.push(i);
+        }
+        for (let from = 0; from < indexes.length; from += 100) {
+          if (cancelled.has(id)) return null;
+          const chunk = indexes.slice(from, from + 100);
+          const code = chunk.map(i => rows[i].text).join("\n");
+          const tokens = highlighter.codeToTokensBase(code, {
+            lang, theme, grammarState: states[side], tokenizeMaxLineLength: 10_000, tokenizeTimeLimit: 100,
+          });
+          states[side] = highlighter.getLastGrammarState(tokens);
+          chunk.forEach((i, n) => {
+            const line = tokens[n] ?? [];
+            if (line.map(token => token.content).join("") === rows[i].text) result[i] = compactSyntaxTokens(line, baseColor);
+          });
+          if (performance.now() - lastYield >= 10) {
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+            lastYield = performance.now();
+          }
+        }
+      }
+      // Both versions share the same grammar state up to the first changed line.
+      if (shared) states.old = states.new;
+      start = stop;
+      publishPreview(start);
+    }
   }
   return result;
 }
@@ -113,7 +135,7 @@ self.onmessage = (event: MessageEvent<
     const { id, filePath, rows, palette } = request;
     try {
       const language = languageForDiffPath(filePath);
-      if (!language || rows.reduce((length, row) => length + row.text.length, 0) > 300_000) {
+      if (!language || !fitsDiffSyntaxLimit(rows)) {
         self.postMessage({ id, tokens: null });
         return;
       }

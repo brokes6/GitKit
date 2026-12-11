@@ -1,0 +1,96 @@
+/* The surface and its contents inherit the same animated bounds, including on an interrupted switch. */
+@property --lk-panel-x { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --lk-panel-width { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --lk-panel-height { syntax: "<length>"; inherits: true; initial-value: 8px; }
+@property --lk-panel-gap { syntax: "<length>"; inherits: true; initial-value: -9px; }
+
+.lk-dock-wrap .lk-dock {
+  --lk-dock-ease: cubic-bezier(0.25, 0.8, 0.25, 1);
+  position: relative;
+  border-radius: 31px;
+  transition-property: none;
+}
+.lk-dock .lk-seg-wrap, .lk-dock .lk-primary-wrap { position: static; }
+.lk-dock .lk-seg-repo > .lk-seg { border-radius: 24px 18px 18px 24px; }
+.lk-dock .lk-primary { border-radius: 18px 24px 24px 18px; }
+.lk-dock[data-panel-open] { --lk-panel-gap: 5px; }
+.lk-dock::before, .lk-dock-window {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + var(--lk-panel-gap));
+  width: var(--lk-panel-width);
+  height: var(--lk-panel-height);
+  transform: translateX(var(--lk-panel-x));
+  border-radius: 21px;
+  pointer-events: none;
+}
+.lk-dock::before {
+  content: "";
+  z-index: 1;
+  box-sizing: border-box;
+  border: 1px solid var(--lk-border-strong);
+  background: var(--lk-pop);
+  box-shadow: var(--lk-shadow);
+  opacity: 0;
+}
+.lk-dock[data-panel-open]::before { opacity: 1; }
+.lk-dock::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: 0;
+  width: var(--lk-control-width, 0px);
+  height: var(--lk-control-height, 0px);
+  transform: translate(var(--lk-control-x, 0px), -50%);
+  border-radius: var(--lk-control-radius, 18px);
+  background: color-mix(in srgb, var(--lk-text) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lk-text) 12%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.lk-dock[data-panel-open]::after { opacity: 1; }
+.lk-dock-window { z-index: 2; overflow: clip; }
+/* The base-branch selector deliberately opens above the form. */
+.lk-dock-window:has(> .lk-create[data-state="open"] .lk-listbox) { overflow: visible; }
+.lk-dock-window > .lk-popover {
+  position: absolute;
+  inset: 0 auto auto 0;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  border: 1px solid transparent;
+  border-radius: inherit;
+  background: transparent;
+  box-shadow: none;
+  --lk-pop-from: translateY(5px);
+}
+.lk-dock-window > .lk-create { width: 360px; }
+.lk-dock-window > [data-state="open"] { pointer-events: auto; }
+.lk-dock .lk-seg[aria-expanded="true"] > .lk-seg-chevron { transform: rotate(180deg); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .lk-dock-wrap .lk-dock:not([data-panel-snap]) {
+    transition-property: --lk-panel-x, --lk-panel-width, --lk-panel-height, --lk-panel-gap;
+    transition-duration: 240ms;
+    transition-timing-function: var(--lk-dock-ease);
+  }
+  .lk-dock-wrap .lk-dock[data-panel-open]:not([data-panel-snap]) { transition-duration: 320ms; }
+  .lk-dock::before { transition: opacity 100ms ease-in 85ms; }
+  .lk-dock[data-panel-open]::before { transition: opacity 100ms ease-out; }
+  .lk-dock:not([data-panel-snap])::after {
+    transition: transform 320ms var(--lk-dock-ease), width 320ms var(--lk-dock-ease),
+      height 320ms var(--lk-dock-ease), border-radius 320ms var(--lk-dock-ease), opacity 120ms ease-out;
+  }
+  .lk-dock-window > .lk-popover { transition: opacity 75ms ease-out, transform 110ms ease-out; }
+  .lk-dock-window > .lk-popover[data-state="open"] { transition-duration: 140ms; transition-delay: 55ms; }
+  .lk-dock .lk-seg-chevron { transition: transform 220ms var(--lk-ease); }
+  .lk-dock .lk-seg-value { animation: lk-dock-value-in 160ms var(--lk-dock-ease); }
+}
+@keyframes lk-dock-value-in {
+  from { opacity: 0; translate: 0 2px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lk-dock-window > .lk-popover[data-state] { transition: none; transform: none; }
+}

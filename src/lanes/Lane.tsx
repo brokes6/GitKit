@@ -1,11 +1,12 @@
 import { ActionIcon } from "./ActionIcon";
 import { Fragment, memo, useCallback } from "react";
 import type { CSSProperties } from "react";
-import { Check, ChevronRight, CornerDownRight, GitMerge, FilePenLine, GitBranchPlus, GitPullRequest } from "lucide-react";
+import { Check, ChevronRight, CornerDownRight, Ellipsis, GitMerge, FilePenLine, GitBranchPlus, GitPullRequest } from "lucide-react";
 import { useBranchColor } from "./laneColors";
 import { getLanguage, tf, tx } from "../i18n";
 import { dayKey, dayLabel, parseMerge } from "./commitLabel";
 import { LaneCapsule } from "./LaneCapsule";
+import { BranchName } from "./BranchName";
 import type { LaneFlowStep, LaneView } from "./laneLayout";
 import type { LaneCommit } from "./stackModel";
 import type { LaneHandlers, LaneProps, LaneRequest, LaneWorkingFile, Slot } from "./types";
@@ -30,7 +31,7 @@ export function EmptyLane({ first, trunk, onCreate }: { first: boolean; trunk: s
   </div>;
 }
 
-export const Lane = memo(function Lane({ model, view, slot, index, focused, current, previewHash, working, changes, request, createRequestLabel, requestDrag, handlers }: LaneProps) {
+export const Lane = memo(function Lane({ model, view, slot, index, focused, current, previewHash, working, changes, request, hasMoreActions, menuOpen, requestDrag, handlers }: LaneProps) {
   const key = slot.key;
   const pick = useCallback((branch: string) => handlers.onPick(key, branch), [handlers, key]);
   const branchColor = useBranchColor();
@@ -51,7 +52,7 @@ export const Lane = memo(function Lane({ model, view, slot, index, focused, curr
         onPointerEnter={() => handlers.onHover(view.id)} onPointerLeave={() => handlers.onHover(null)}>
         <CardHeader view={view} slotKey={slot.key} current={current} upstream={upstream} request={request}
           sequential={model.longLived.length >= 2} requestDrag={requestDrag}
-          createRequestLabel={createRequestLabel} handlers={handlers} />
+          hasMoreActions={hasMoreActions} menuOpen={menuOpen} handlers={handlers} />
         <div className="lk-card-body" data-lane-scroll={view.id}>
           {working.length > 0 &&
             <WorkingArea working={working} changes={changes} onOpen={handlers.onOpenChanges} />}
@@ -74,9 +75,9 @@ export const Lane = memo(function Lane({ model, view, slot, index, focused, curr
   </section>;
 });
 
-const CardHeader = memo(function CardHeader({ view, slotKey, current, upstream, request, createRequestLabel, sequential, requestDrag, handlers }: {
+const CardHeader = memo(function CardHeader({ view, slotKey, current, upstream, request, hasMoreActions, menuOpen, sequential, requestDrag, handlers }: {
   view: LaneView; slotKey: Slot["key"]; current?: string; upstream?: string; handlers: LaneHandlers;
-  request?: LaneRequest; createRequestLabel?: string; sequential: boolean; requestDrag?: LaneProps["requestDrag"];
+  request?: LaneRequest; hasMoreActions: boolean; menuOpen: boolean; sequential: boolean; requestDrag?: LaneProps["requestDrag"];
 }) {
   const { id, branch, isTrunk, rows, hidden } = view;
   const isCurrent = current === id;
@@ -89,26 +90,26 @@ const CardHeader = memo(function CardHeader({ view, slotKey, current, upstream, 
   return <header className="lk-card-head" onClick={() => handlers.onFocus(slotKey, id)}
     onContextMenu={(e) => handlers.onContextMenu(e, { kind: "branch", branch: id, slotKey })}>
     <div className="lk-card-title">
-      <button type="button" className="lk-card-branch" data-drag={requestDrag}
+      <button type="button" className="lk-card-branch" data-drag={requestDrag} aria-label={branch.name}
         title={requestDrag === "ready" ? `${id}\n${tx("拖到其他分支上，创建合并请求")}`
           : requestDrag === "unpushed" ? `${id}\n${tx("推送后可拖到其他分支上创建合并请求")}` : branch.name}
         onPointerDown={requestDrag ? (e) => handlers.onRequestDragStart(e, id) : undefined}>
         <span className="lk-dot" aria-hidden="true" />
-        <span className="lk-card-name">{branch.name}</span>
+        <BranchName name={branch.name} className="lk-card-name" />
       </button>
       <div className="lk-card-actions">
         {canCheckout && <button type="button" className="lk-icon-button" data-action="switch" data-hint={checkoutLabel} aria-label={checkoutLabel}
           onClick={(e) => { e.stopPropagation(); handlers.onCheckout(branch.name, branch.isRemote); }}><ActionIcon action="switch" /></button>}
-        {!branch.isRemote && <button type="button" className="lk-icon-button" data-action="branch" data-hint={createLabel} aria-label={createLabel}
+        {!branch.isRemote && !canCheckout && <button type="button" className="lk-icon-button" data-action="branch" data-hint={createLabel} aria-label={createLabel}
           onClick={(e) => { e.stopPropagation(); handlers.onCreateFrom(slotKey, id); }}>
           <ActionIcon action="branch" />
         </button>}
-        {!request && createRequestLabel &&
-          <button type="button" className="lk-icon-button lk-request-create"
-            data-action="request" data-hint={createRequestLabel} aria-label={createRequestLabel}
-            onClick={(e) => { e.stopPropagation(); handlers.onCreateRequest(id); }}>
-            <ActionIcon action="request" />
-          </button>}
+        {hasMoreActions && <button type="button" className="lk-icon-button lk-branch-more" data-slot-key={slotKey}
+          aria-haspopup="menu" aria-expanded={menuOpen} aria-controls={menuOpen ? "lk-lane-menu" : undefined}
+          aria-label={tf("{0} 的更多操作", branch.name)} data-hint={tx("更多操作")}
+          onClick={(e) => handlers.onContextMenu(e, { kind: "branch", branch: id, slotKey })}>
+          <Ellipsis size={16} aria-hidden="true" />
+        </button>}
       </div>
     </div>
     {/* One meta line: state tags first, then the quiet count and age. The lane's
@@ -272,7 +273,7 @@ const CommitList = memo(function CommitList({ commits, hidden, slot, previewHash
   const locale = getLanguage() === "en" ? "en-US" : "zh-CN";
   const now = new Date();
   const days = { today: tx("今天"), yesterday: tx("昨天") };
-  const clickHint = tx("单击查看分支信息，双击打开提交详情");
+  const clickHint = tx("单击预览提交，双击打开详情");
   return <ol className="lk-commits">
     {commits.map((c, index) => {
       const previous = commits[index - 1];
@@ -286,7 +287,7 @@ const CommitList = memo(function CommitList({ commits, hidden, slot, previewHash
         <span className="lk-rail" /><span>{dayLabel(c.date, now, locale, days)}</span>
       </li>}
       <li data-commit-hash={c.hash} className="lk-commit" title={`${c.short} · ${c.author} · ${when}\n${c.message}\n${clickHint}`}
-        data-merge={merge ? true : undefined} data-head={index === 0 || undefined}
+        data-merge={c.parents.length > 1 || undefined} data-head={index === 0 || undefined}
         role="button" tabIndex={0} aria-haspopup="dialog" aria-expanded={previewHash === c.hash}
         aria-controls={previewHash === c.hash ? "lk-commit-preview" : undefined}
         onClick={(e) => { if (e.detail <= 1) onPreview(slot, c.hash, e.currentTarget, e.detail === 0); }}
@@ -330,7 +331,9 @@ const ForkMarker = memo(function ForkMarker({ branch, fork, trunk, longLived }: 
   return <div className="lk-fork" data-fork-anchor={branch}>
     <CornerDownRight size={13} aria-hidden="true" />
     <span className="lk-fork-origin" title={tf("从 {0} 分出", base)}>
-      {before}<b style={base === trunk ? undefined : { "--lk-ink": branchColor(base) } as CSSProperties}>{base}</b>{after}
+      {before.trim() && <span>{before.trim()}</span>}
+      <b style={base === trunk ? undefined : { "--lk-ink": branchColor(base) } as CSSProperties}><BranchName name={base} /></b>
+      {after.trim() && <span>{after.trim()}</span>}
     </span>
     {hash && <code title={hash}>{hash.slice(0, 7)}</code>}
     {/* A long-lived branch is never "behind" its base in a way worth flagging. */}

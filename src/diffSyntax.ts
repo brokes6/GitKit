@@ -1,4 +1,5 @@
 import { languageForDiffPath } from "./diffLanguages";
+import { fitsDiffSyntaxLimit } from "./diffSyntaxTokens";
 
 export type DiffSyntaxRow = { kind: "add" | "del" | "ctx" | "hunk" | "meta"; text: string };
 export type DiffSyntaxToken = { content: string; color?: string };
@@ -10,6 +11,7 @@ export type DiffSyntaxPalette = {
 type TokenRows = DiffSyntaxToken[][];
 type Task = {
   id: number; key: string; consumers: number; settled: boolean;
+  preview?: TokenRows; listeners: Set<(tokens: TokenRows) => void>;
   promise: Promise<TokenRows | null>; resolve: (tokens: TokenRows | null) => void;
 };
 
@@ -74,9 +76,13 @@ function getWorker(): Worker | null {
   if (worker) return worker;
   try {
     worker = new Worker(new URL("./diffSyntax.worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = (event: MessageEvent<{ id: number; tokens: TokenRows | null }>) => {
+    worker.onmessage = (event: MessageEvent<{ id: number; type?: "preview"; tokens: TokenRows | null }>) => {
       const task = tasksById.get(event.data.id);
-      if (task) finishTask(task, event.data.tokens);
+      if (!task) return;
+      if (event.data.type === "preview" && event.data.tokens) {
+        task.preview = event.data.tokens;
+        for (const listener of task.listeners) listener(task.preview);
+      } else finishTask(task, event.data.tokens);
     };
     worker.onerror = () => {
       const failedWorker = worker;
@@ -92,15 +98,18 @@ function getWorker(): Worker | null {
   }
 }
 
-function subscribe(task: Task, signal: AbortSignal): Promise<TokenRows | null> {
+function subscribe(task: Task, signal: AbortSignal, onPreview: (tokens: TokenRows) => void): Promise<TokenRows | null> {
   if (signal.aborted) return Promise.resolve(null);
   task.consumers++;
+  task.listeners.add(onPreview);
+  if (task.preview) onPreview(task.preview);
   return new Promise((resolve) => {
     let done = false;
     const complete = (tokens: TokenRows | null) => {
       if (done) return;
       done = true;
       signal.removeEventListener("abort", onAbort);
+      task.listeners.delete(onPreview);
       task.consumers--;
       resolve(tokens);
       if (!task.consumers && !task.settled) {
@@ -115,8 +124,13 @@ function subscribe(task: Task, signal: AbortSignal): Promise<TokenRows | null> {
   });
 }
 
+export function diffSyntaxKey(rows: DiffSyntaxRow[], lines: string[], filePath: string, palette: string) {
+  if (!languageForDiffPath(filePath) || !fitsDiffSyntaxLimit(rows)) return null;
+  return palette + "\0" + filePath + "\0" + lines.join("\n");
+}
+
 export function highlightDiffRows(rows: DiffSyntaxRow[], filePath: string,
-  palette: DiffSyntaxPalette, key: string, signal: AbortSignal): Promise<TokenRows | null> {
+  palette: DiffSyntaxPalette, key: string, signal: AbortSignal, onPreview: (tokens: TokenRows) => void = () => {}): Promise<TokenRows | null> {
   if (signal.aborted || !languageForDiffPath(filePath)) return Promise.resolve(null);
   const cached = cache.get(key);
   if (cached) {
@@ -125,15 +139,16 @@ export function highlightDiffRows(rows: DiffSyntaxRow[], filePath: string,
     return Promise.resolve(cached.tokens);
   }
   const existing = tasksByKey.get(key);
-  if (existing) return subscribe(existing, signal);
+  if (existing) return subscribe(existing, signal, onPreview);
   const currentWorker = getWorker();
   if (!currentWorker) return Promise.resolve(null);
   let resolve!: Task["resolve"];
   const promise = new Promise<TokenRows | null>((done) => { resolve = done; });
-  const task: Task = { id: ++nextId, key, consumers: 0, settled: false, promise, resolve };
+  const task: Task = { id: ++nextId, key, consumers: 0, settled: false, listeners: new Set(), promise, resolve };
   tasksById.set(task.id, task);
   tasksByKey.set(key, task);
-  const subscription = subscribe(task, signal);
-  if (!task.settled) currentWorker.postMessage({ type: "highlight", id: task.id, rows, filePath, palette });
+  const subscription = subscribe(task, signal, onPreview);
+  if (!task.settled) currentWorker.postMessage({ type: "highlight", id: task.id,
+    rows: rows.map(({ kind, text }) => ({ kind, text })), filePath, palette });
   return subscription;
 }

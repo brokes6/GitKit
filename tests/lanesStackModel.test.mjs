@@ -50,9 +50,9 @@ test("demo repo yields stacked and flat branches", () => {
   const model = buildStackModel(demo.branches, demo.commits);
   assert.equal(model.nodes.get("auth/oauth-ui").parent, "auth/oauth");
   assert.equal(model.nodes.get("auth/oauth").parent, "auth/tokens");
-  assert.equal(model.nodes.get("feat/lanes-dock").parent, "feat/lanes");
+  assert.equal(model.nodes.get("feature/workspace/history/commit-inspector").parent, "feature/workspace/history/branch-lanes");
   assert.equal(model.nodes.get("fix/scroll").parent, "main");
-  assert.equal(model.stacks[0].id, "feat/lanes-dock");
+  assert.equal(model.stacks[0].id, "feature/workspace/history/commit-inspector");
 });
 
 // Environment flow: f is cut from master, merged into test, pre, then master.

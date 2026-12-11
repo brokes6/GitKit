@@ -31,7 +31,7 @@ const actionButton = element => buttons(element).find(node => node.props.childre
 function harness(extra = {}) {
   const slots = [], stageCalls = [], unstageCalls = [];
   let cursor = 0, draft = '';
-  let props = { files, selectedFile: null, currentBranch: 'main', busy: false, operationActive: false,
+  let props = { files, selectedFile: null, currentBranch: 'main', busy: false,
     identities: [{ id: 'author', name: 'Author', email: 'author@example.invalid' }],
     defaultIdentityId: 'author', projectKey: '/repo', onFileSelect() {}, onConfigureIdentity() {},
     onDiscard() {}, onDiscardAll() {}, onCommit: async () => {},
@@ -42,6 +42,8 @@ function harness(extra = {}) {
     saveCommitDraft: (_, value) => { draft = value; }, resolveIdentityId: () => 'author',
     saveProjectIdentity() {}, workingFileKey: file => `${file.path}:${file.staged}`,
     WorkingFileRow: () => null, Users: () => null, GitCommit: () => null,
+    WorkspaceMessage: () => null, FolderCheck: () => null, AlertCircle: () => null,
+    GitBranch: () => null, Pencil: () => null, ChevronDown: () => null, RotateCcw: () => null,
     press: callback => ({ onClick: callback }), toast: { error() {} },
     useState(initial) {
       const index = cursor++;
@@ -57,7 +59,7 @@ function harness(extra = {}) {
 
 test('bulk action headers retain their React type across selection, status refresh and draft edits', () => {
   const panel = harness(), first = panel.render();
-  const firstHeaders = ['全部暂存', '全部取消'].map(action => header(first, action));
+  const firstHeaders = ['全部暂存', '全部取消暂存'].map(action => header(first, action));
   const selected = panel.render({ selectedFile: files[0] });
   const refreshed = panel.render({ files: files.map(file => ({ ...file })) });
   descendants(refreshed).find(node => node.type === 'textarea').props.onChange({ target: { value: 'Draft' } });
@@ -72,7 +74,7 @@ test('one bulk stage click submits every unstaged side, including partial and un
   const panel = harness(), tree = panel.render();
   actionButton(header(tree, '全部暂存')).props.onClick();
   assert.deepEqual(panel.stageCalls, [['modified.ts', 'partial.ts', 'new.ts']]);
-  actionButton(header(tree, '全部取消')).props.onClick();
+  actionButton(header(tree, '全部取消暂存')).props.onClick();
   assert.deepEqual(panel.unstageCalls, [['partial.ts']]);
 });
 
@@ -81,18 +83,47 @@ test('busy and in-flight commit states disable both bulk actions and reset witho
   const panel = harness({ onCommit: () => new Promise(resolve => { finish = resolve; }) });
   const tree = panel.render(), stageType = header(tree, '全部暂存').type;
   const busy = panel.render({ busy: true });
-  for (const action of ['全部暂存', '全部取消'])
+  assert.ok(descendants(busy).find(node => node.props.className === 'lk-work-reset').props.disabled);
+  for (const action of ['全部暂存', '全部取消暂存'])
     assert.ok(buttons(header(busy, action)).every(button => button.props.disabled));
   const ready = panel.render({ busy: false });
   descendants(ready).find(node => node.type === 'textarea').props.onChange({ target: { value: 'Commit' } });
-  const pending = descendants(panel.render()).find(node => node.type === 'button'
-    && node.props.className.includes('gk-primary-sweep')).props.onClick();
+  const composer = descendants(panel.render()).find(node => node.props.className === 'lk-work-composer');
+  const pending = descendants(composer).find(node => node.type === 'button').props.onClick();
   const committing = panel.render();
-  for (const action of ['全部暂存', '全部取消'])
+  assert.ok(descendants(committing).find(node => node.props.className === 'lk-work-reset').props.disabled);
+  for (const action of ['全部暂存', '全部取消暂存'])
     assert.ok(buttons(header(committing, action)).every(button => button.props.disabled));
   assert.equal(header(committing, '全部暂存').type, stageType);
   finish(); await pending;
   assert.equal(actionButton(header(panel.render(), '全部暂存')).props.disabled, false);
+});
+
+test('clean trees keep a collapsed editable draft and an identity shortcut without empty file groups', () => {
+  let configured = false;
+  const panel = harness({ files: [], identities: [], onConfigureIdentity: () => { configured = true; } });
+  const idle = descendants(panel.render());
+  assert.ok(idle.some(node => node.props.clean && node.props.title === '工作区干净'));
+  assert.equal(idle.some(node => node.type === 'textarea' || node.type === 'aside'), false);
+  idle.find(node => node.type === 'button' && node.props['aria-expanded'] === false).props.onClick();
+  const expanded = descendants(panel.render());
+  expanded.find(node => node.type === 'textarea').props.onChange({ target: { value: 'Keep this draft' } });
+  expanded.find(node => node.type === 'button' && node.props['aria-expanded'] === true).props.onClick();
+  const collapsed = descendants(panel.render());
+  collapsed.find(node => node.type === 'button' && node.props.children.includes?.('配置提交者身份')).props.onClick();
+  assert.equal(configured, true);
+  collapsed.find(node => node.type === 'button' && node.props.children.includes?.('编辑提交草稿')).props.onClick();
+  assert.equal(descendants(panel.render()).find(node => node.type === 'textarea').props.value, 'Keep this draft');
+});
+
+test('unavailable or unfinished operations cannot produce a clean confirmation', () => {
+  const panel = harness({ files: [] });
+  const pending = panel.render({ operationMessage: 'Checking operation' });
+  assert.equal(pending.props.description, 'Checking operation');
+  assert.ok(!pending.props.clean);
+  const failed = panel.render({ unavailable: 'Read failed', files });
+  assert.equal(failed.props.title, '工作区状态不可用');
+  assert.equal(failed.props.description, 'Read failed');
 });
 
 test('only untracked rows offer the repository ignore menu for their exact path', () => {

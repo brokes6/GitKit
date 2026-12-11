@@ -9,7 +9,6 @@
   border: 1px solid var(--lk-border-strong); border-radius: 16px; background: var(--lk-pop);
   box-shadow: var(--lk-shadow);
 }
-.lk-popover-up { bottom: calc(100% + 14px); left: 0; transform-origin: bottom left; --lk-pop-from: translateY(6px) scale(0.98); }
 .lk-popover-down { top: calc(100% + 2px); left: 0; transform-origin: top left; --lk-pop-from: translateY(-6px) scale(0.98); }
 
 /* Presence (usePresence.ts): mounted as "entering", flipped to "open" before paint, "closing" until
@@ -156,7 +155,6 @@
 .lk-create-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
 
 
-.lk-popover-end { left: auto; right: 0; transform-origin: bottom right; }
 .lk-menu-sep { height: 1px; margin: 5px 8px; background: var(--lk-border); }
 .lk-menu-row:disabled { opacity: 0.4; }
 .lk-menu-row[data-danger] { color: var(--lk-red); }

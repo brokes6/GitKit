@@ -147,7 +147,6 @@ export interface LaneHandlers {
   /** Branch name → visible lane index, or -1. */
   laneIndex: (branch: string) => number;
   onOpenRequest: (branch: string) => void;
-  onCreateRequest: (branch: string) => void;
   /** Bring lane `into` on screen next to `from` and point at merge commit `hash`. */
   onRevealMerge: (from: string, into: string, hash?: string) => void;
   /** Highlight a commit row wherever it is listed (null clears). */
@@ -179,8 +178,8 @@ export interface LaneProps {
   changes: number;
   /** This lane branch's open merge/pull request. */
   request?: LaneRequest;
-  /** Label for the "create request" action; omitted when requests aren't available. */
-  createRequestLabel?: string;
+  hasMoreActions: boolean;
+  menuOpen: boolean;
   /** Whether the branch name can be dragged onto another lane to open a merge request. */
   requestDrag?: "ready" | "unpushed";
   handlers: LaneHandlers;

@@ -94,6 +94,9 @@
 .lk-slot[data-dragging] .lk-lane { transform: scale(1.012); opacity: 0.96; }
 .lk-slot[data-dragging] .lk-card { box-shadow: 0 26px 60px -24px rgba(0, 0, 0, 0.6); }
 .lk-slot[data-enter], .lk-slot[data-exit] { overflow: hidden; }
+/* During insertion keep the contents readable as the slot opens. At rest the
+   card fits its slot so adjacent tracks always retain their gutter. */
+.lk-slot:is([data-enter], [data-exit]) .lk-lane { min-width: 260px; }
 .lk-slot[data-enter] { animation: lk-slot-in var(--lk-motion) var(--lk-ease) both; }
 .lk-slot[data-enter] .lk-lane { animation: lk-lane-in calc(var(--lk-motion) + 120ms) var(--lk-ease) both; }
 .lk-slot[data-exit] { animation: lk-slot-out var(--lk-motion) var(--lk-ease) forwards; pointer-events: none; }
@@ -102,7 +105,7 @@
 @keyframes lk-slot-out { to { flex-grow: 0.0001; padding-inline: 0; opacity: 0; } }
 
 .lk-lane {
-  position: relative; width: 100%; min-width: 300px; height: 100%;
+  position: relative; width: 100%; min-width: 0; height: 100%;
   display: flex; flex-direction: column; padding-bottom: 14px;
 }
 .lk-lane-top {
@@ -174,11 +177,16 @@
 .lk-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--lk-branch); }
 .lk-card-branch .lk-dot { width: 8px; height: 8px; }
 .lk-card[data-current] .lk-card-branch .lk-dot { outline: 2px solid color-mix(in srgb, var(--lk-branch) 35%, transparent); outline-offset: 2px; }
+.lk-branch-name { display: inline-flex; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; }
 .lk-card-name {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--gk-font-heading); font-size: 14px; font-weight: 600; letter-spacing: -0.01em;
 }
+.lk-branch-prefix, .lk-branch-leaf { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.lk-branch-directory { color: var(--lk-sec); font-weight: 500; }
+.lk-branch-leaf { flex: none; max-width: 100%; direction: rtl; text-align: left; }
 .lk-card-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.lk-card-actions .lk-branch-more { border-color: transparent; }
+.lk-card-actions .lk-branch-more[aria-expanded="true"] { background: var(--lk-hover); }
 .lk-card-meta {
   display: flex; align-items: center; flex-wrap: wrap; gap: 5px 6px; min-height: 18px; margin-top: 6px; padding-left: 16px;
   color: var(--lk-sec); font-size: 12px;
@@ -213,6 +221,7 @@
 .lk-commit:hover .lk-rail i { background: color-mix(in srgb, var(--lk-branch) 35%, var(--lk-lane-surface)); }
 /* The branch tip is a solid node. */
 .lk-commit[data-head] .lk-rail i { background: var(--lk-branch); }
+.lk-commit[data-merge] .lk-rail i { border-radius: 2px; transform: rotate(45deg); }
 .lk-commit-msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lk-commit-meta, .lk-fork code { color: var(--lk-sec); font-size: 11px; font-family: var(--lk-mono); }
 .lk-commit-hash {
@@ -263,8 +272,8 @@
 .lk-fork > svg, .lk-fork > code { flex-shrink: 0; }
 /* Sits on the branch line's x: where this branch came from. */
 .lk-fork > svg { color: var(--lk-branch); }
-.lk-fork-origin { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lk-fork-origin b { font-weight: 600; color: color-mix(in srgb, var(--lk-ink, var(--lk-text)) 70%, var(--lk-text)); }
+.lk-fork-origin { display: flex; align-items: baseline; gap: 3px; min-width: 0; white-space: nowrap; }
+.lk-fork-origin b { display: flex; min-width: 0; font-weight: 600; color: color-mix(in srgb, var(--lk-ink, var(--lk-text)) 70%, var(--lk-text)); }
 .lk-fork-note { margin-left: auto; flex-shrink: 0; color: var(--lk-sec); font-size: 11px; }
 
 .lk-tag {
@@ -287,7 +296,7 @@
 .lk-icon-button:hover, .lk-chip-button:hover { background: var(--lk-hover); color: var(--lk-text); }
 
 .lk-empty-lane {
-  width: 100%; min-width: 300px; margin: 40px 0 16px; border: 1px dashed var(--lk-border); border-radius: 14px;
+  width: 100%; min-width: 0; margin: 40px 0 16px; border: 1px dashed var(--lk-border); border-radius: 14px;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
   color: var(--lk-muted); text-align: center;
 }
@@ -367,7 +376,6 @@ button.lk-seg:hover, .lk-seg[data-open] { background: var(--lk-seg-hover); }
 }
 .lk-primary:hover:not(:disabled) { opacity: 0.92; }
 .lk-primary:active:not(:disabled) { transform: scale(0.98); }
-.lk-primary-wrap .lk-popover-up { left: auto; right: 0; transform-origin: bottom right; }
 
 @media (prefers-reduced-motion: reduce) {
   .lk-root * { animation-duration: 1ms !important; transition-duration: 1ms !important; }
@@ -388,7 +396,7 @@ button.lk-seg:hover, .lk-seg[data-open] { background: var(--lk-seg-hover); }
 .lk-dock > .lk-seg-wrap > .lk-seg[data-measuring] { width: max-content; flex: none; }
 .lk-dock > .lk-dock-inbox > .lk-seg[data-measuring] { max-width: inherit; }
 @media (prefers-reduced-motion: no-preference) {
-  .lk-dock > .lk-seg-wrap { transition: width 260ms cubic-bezier(0.25, 0.8, 0.25, 1); }
+  .lk-dock > .lk-seg-wrap { transition: width 320ms var(--lk-dock-ease); }
 }
 
 /* ── "merged into" flow: test ✓ › pre ✓ › master ○ ── */
