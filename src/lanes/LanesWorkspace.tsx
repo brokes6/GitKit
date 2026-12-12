@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
-import { ArrowRight, FileText, GitBranchPlus, GitPullRequestArrow, ArrowRightLeft } from "lucide-react";
+import { ArrowRight, FileText, GitBranchPlus, GitPullRequestArrow, ArrowRightLeft, Search } from "lucide-react";
 import { LaneContextMenu } from "./LaneContextMenu";
 import { CommitPreview } from "./CommitPreview";
 import { DialogPresence } from "../DialogPresence";
@@ -39,6 +39,7 @@ const LANE_MIN = 290;
 const MOTION_MS = 460;
 const DRAG_THRESHOLD = 5;
 const SETTLE_MS = 240;
+const IS_MAC = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
 
 /** A stable function identity that always calls the latest closure. */
 function useEvent<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
@@ -579,15 +580,26 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
       <WorkspaceBackground ref={pixelRef} />
       <style ref={hoverStyle} />
       <style ref={commitStyle} />
-      <div className="lk-titlebar" data-tauri-drag-region>
-        <span data-tauri-drag-region>{project?.name ?? "GitKit"}</span>
+      <div className="lk-titlebar" data-window-controls={!!props.windowControls || undefined} data-tauri-drag-region>
+        <span className="lk-titlebar-title" data-tauri-drag-region>
+          <span className="lk-titlebar-name" data-tauri-drag-region>{project?.name ?? "GitKit"}</span>
+          {props.refreshing && <span className="lk-titlebar-refresh" role="img" aria-label={tx("正在刷新")} data-tauri-drag-region />}
+        </span>
+        {status === "ready" && props.onOpenSearch && (
+          <button type="button" className="lk-titlebar-search" onClick={props.onOpenSearch} aria-haspopup="dialog"
+            aria-keyshortcuts={IS_MAC ? "Meta+F" : "Control+F"}>
+            <Search size={12} aria-hidden="true" />
+            <span>{tx("搜索提交")}</span>
+            <kbd aria-hidden="true">{IS_MAC ? "⌘F" : "Ctrl F"}</kbd>
+          </button>
+        )}
         {props.windowControls}
       </div>
 
       <main className="lk-stage" aria-busy={status === "loading" || props.refreshing} ref={stageRef}>
-        {status === "none" ? <StageMessage title={tx("还没有打开仓库")} action={{ label: tx("打开仓库…"), onClick: props.onOpenProject }} />
-          : status === "loading" ? <StageMessage title={tx("正在读取分支…")} />
-          : status === "error" ? <StageMessage title={tx("读取仓库失败")} detail={props.error}
+        {status === "none" ? <StageMessage status={status} title={tx("还没有打开仓库")} action={{ label: tx("打开仓库…"), onClick: props.onOpenProject }} />
+          : status === "loading" ? <StageMessage status={status} title={tx("正在读取分支…")} />
+          : status === "error" ? <StageMessage status={status} title={tx("读取仓库失败")} detail={props.error}
             action={props.onInitialize ? { label: tx("初始化 Git 仓库"), onClick: props.onInitialize } : props.onRetry ? { label: tx("重试"), onClick: props.onRetry } : undefined} />
           : model && <>
           <div className="lk-lanes" ref={lanesRef} data-dragging={drag ? true : undefined}>
@@ -639,6 +651,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
         onCloseCreate={() => setCreate(null)} onSubmitCreate={submitCreate}
         existing={branches.filter(b => !b.isRemote).map(b => b.name)} demo={demo} />
     </div>
+    {props.searchDialog}
     </LaneColorsProvider>
   );
 }

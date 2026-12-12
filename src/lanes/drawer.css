@@ -2,18 +2,19 @@
    inline styles; structural selectors cover those without drawer hooks. */
 .lk-drawer-host > .gk-detail-panel[data-tracing] {
   --gk-detail-hover: var(--lk-hover) !important;
-  --lk-drawer-rule: color-mix(in srgb, var(--lk-text) 7%, transparent);
-  --lk-drawer-selection: color-mix(in srgb, var(--lk-accent) 10%, transparent);
+  --lk-drawer-rule: color-mix(in srgb, var(--lk-text) 8%, transparent);
+  --lk-drawer-selection: color-mix(in srgb, var(--lk-accent) 11%, transparent);
   background: var(--lk-card) !important;
-  border: 1px solid var(--lk-drawer-rule) !important;
-  border-radius: 14px !important;
+  border: 1px solid var(--lk-border-strong) !important;
+  border-radius: var(--gk-radius-lg) !important;
+  box-shadow: var(--lk-shadow), 0 1px 0 inset color-mix(in srgb, #fff 8%, transparent) !important;
   color: var(--lk-text);
   transition-property: background-color, color, opacity !important;
 }
 
 .lk-drawer-host .gk-detail-panel > :is(.lk-drawer-bar, div:first-child) {
-  min-height: 32px;
-  padding: 2px 10px;
+  min-height: 40px;
+  padding: 4px 12px;
   background: var(--lk-card) !important;
   border-bottom: 1px solid var(--lk-drawer-rule) !important;
   backdrop-filter: none !important;
@@ -21,16 +22,16 @@
 
 .lk-drawer-host .gk-detail-panel > :is(.lk-drawer-bar, div:first-child) > :is(button, span) {
   color: var(--lk-sec) !important;
-  font-size: 11px;
+  font-size: var(--gk-text-xs);
 }
 
 .lk-drawer-host .gk-detail-panel button {
-  border-radius: 8px !important;
-  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+  border-radius: var(--gk-radius-sm) !important;
+  transition: background-color 140ms var(--gk-ease-out), color 140ms var(--gk-ease-out), opacity 140ms var(--gk-ease-out);
 }
 
 .lk-drawer-host .gk-detail-panel > :is(.lk-drawer-bar, div:first-child) button {
-  min-height: 26px;
+  min-height: 28px;
   background: transparent !important;
 }
 
@@ -40,12 +41,13 @@
 }
 
 .lk-stash-list {
-  flex: 0 0 clamp(180px, 23%, 260px); min-width: 0; overflow: auto;
-  padding: 6px; border-right: 1px solid var(--lk-drawer-rule);
+  flex: 0 0 clamp(188px, 23%, 268px); min-width: 0; overflow: auto;
+  padding: 8px; border-right: 1px solid var(--lk-drawer-rule);
+  background: color-mix(in srgb, var(--lk-bg) 28%, var(--lk-card));
 }
 .lk-stash-row {
-  display: flex; align-items: center; gap: 9px; width: 100%; min-height: 49px;
-  padding: 6px 9px; color: var(--lk-text); text-align: left; cursor: pointer;
+  display: flex; align-items: center; gap: 9px; width: 100%; min-height: 50px;
+  padding: 7px 10px; color: var(--lk-text); text-align: left; cursor: pointer;
 }
 .lk-stash-row > svg { flex-shrink: 0; color: var(--lk-sec); }
 .lk-stash-row:hover { background: var(--lk-hover); }
@@ -84,32 +86,34 @@
 /* File list and working-tree actions */
 .lk-drawer-host .gk-detail-in > :is(.lk-drawer-changes, div.flex-shrink-0.flex-col) {
   width: min(clamp(280px, 30%, 360px), 56%) !important;
-  background: var(--lk-card) !important;
+  background: color-mix(in srgb, var(--lk-bg) 26%, var(--lk-card)) !important;
   border-right: 1px solid var(--lk-drawer-rule) !important;
 }
 
 .lk-drawer-host .gk-detail-in :is(.lk-drawer-files, .w-\[225px\]) {
   width: min(clamp(260px, 28%, 340px), 52%) !important;
+  background: color-mix(in srgb, var(--lk-bg) 26%, var(--lk-card)) !important;
   border-right: 1px solid var(--lk-drawer-rule) !important;
 }
 
 .lk-commit-tree-pane {
   width: min(clamp(208px, 24%, 270px), 46%); min-width: 0;
-  scroll-padding-block-start: 30px;
+  background: color-mix(in srgb, var(--lk-bg) 26%, var(--lk-card));
+  scroll-padding-block-start: 34px;
 }
 .lk-file-tree-heading {
   position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 2px;
-  min-height: 30px; padding: 2px 6px 2px 10px; border-bottom: 1px solid var(--lk-drawer-rule);
-  background: var(--lk-card); color: var(--lk-sec); font-size: 11px; font-weight: 600;
+  min-height: 34px; padding: 3px 8px 3px 12px; border-bottom: 1px solid var(--lk-drawer-rule);
+  background: color-mix(in srgb, var(--lk-bg) 26%, var(--lk-card)); color: var(--lk-sec); font-size: var(--gk-text-xs); font-weight: 600;
 }
 .lk-file-tree-heading > span { flex: 1; }
 .lk-file-tree-heading > button { display: grid; place-items: center; width: 24px; height: 24px; }
 .lk-file-tree-heading > button:hover:not(:disabled) { background: var(--lk-hover); color: var(--lk-text); }
-.lk-file-tree { padding: 4px; }
+.lk-file-tree { padding: 6px; }
 .lk-file-tree .lk-file-tree-row {
-  display: grid; grid-template-columns: 11px 14px minmax(0, 1fr) auto; align-items: center; gap: 4px;
-  width: 100%; min-height: 24px; padding-inline-end: 6px;
-  color: var(--lk-text); text-align: start; font-size: 12px; line-height: 16px; font-weight: 500;
+  display: grid; grid-template-columns: 11px 14px minmax(0, 1fr) auto; align-items: center; gap: 5px;
+  width: 100%; min-height: 27px; padding-inline-end: 8px;
+  color: var(--lk-text); text-align: start; font-size: var(--gk-text-sm); line-height: 16px; font-weight: 500;
 }
 .lk-file-tree-row[aria-expanded] { font-weight: 600; }
 .lk-file-tree-row > svg { color: var(--lk-sec); }
@@ -167,9 +171,9 @@
 }
 
 .lk-drawer-host .gk-detail-in :is(.lk-drawer-file, .group.flex.items-center.transition-colors) {
-  min-height: 30px;
+  min-height: 32px;
   transition-property: background-color, color, opacity;
-  border-radius: 8px !important;
+  border-radius: var(--gk-radius-sm) !important;
 }
 
 .lk-drawer-host .gk-detail-in :is(.lk-drawer-file, .group.flex.items-center.transition-colors).cursor-pointer,
@@ -246,7 +250,8 @@
 }
 
 .lk-drawer-host .gk-detail-in :is(.lk-drawer-meta, .flex-1.flex-col.overflow-hidden > .flex-shrink-0.p-5) {
-  padding: 12px 16px;
+  padding: 14px 18px;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--lk-text) 2.2%, transparent), transparent);
   border-bottom: 1px solid var(--lk-drawer-rule) !important;
 }
 

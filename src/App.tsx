@@ -53,6 +53,7 @@ import type { WorkingFile } from "./workingStatus";
 import type { BranchColors } from "./branchColors";
 import { LanesWorkspace } from "./lanes/LanesWorkspace";
 import type { LaneMenuItem } from "./lanes/LanesWorkspace";
+import { useBranchColor } from "./lanes/laneColors";
 import { laneRequestItem, useLaneRequests } from "./lanes/useLaneRequests";
 import { updateBackground, useBackgroundSettings } from "./lanes/backgroundSettings";
 import { WorkspaceBackground } from "./lanes/PixelField";
@@ -128,13 +129,13 @@ const DARK: ThemeColors = {
   dialogBg: "rgba(33,31,29,0.99)",
   windowBg: "#171614",
   shadowWindow:
-    "0 0 0 0.5px rgba(255,255,255,0.06), 0 40px 100px rgba(0,0,0,0.8), 0 8px 28px rgba(0,0,0,0.5)",
-  shadowEl: "0 2px 12px rgba(0,0,0,0.4), 0 1px 3px rgba(0,0,0,0.28)",
+    "0 1px 0 inset rgba(255,255,255,0.07), 0 0 0 1px rgba(255,255,255,0.06), 0 32px 84px -18px rgba(0,0,0,0.72), 0 8px 24px -6px rgba(0,0,0,0.42)",
+  shadowEl: "0 1px 0 inset rgba(255,255,255,0.05), 0 6px 20px -6px rgba(0,0,0,0.42), 0 1px 3px rgba(0,0,0,0.26)",
   border: "rgba(255,255,255,0.09)",
   text: "#ECE9E2",
-  textSec: "#B4AEA3",
-  textMuted: "#8B847A",
-  textFaint: "#635D54",
+  textSec: "#B7B1A6",
+  textMuted: "#918A80",
+  textFaint: "#6A645B",
   accent: "#D2795B",
   accentBg: "rgba(210,121,91,0.15)",
   accentFg: "#E9AB8D",
@@ -162,23 +163,23 @@ const DARK: ThemeColors = {
 };
 
 const LIGHT: ThemeColors = {
-  bg: "#F4F2EC",
-  bgPanel: "#FBFAF6",
-  glass: "rgba(244,242,236,0.82)",
-  glassBorder: "rgba(255,255,255,0.7)",
-  sidebarBg: "rgba(238,236,229,0.9)",
+  bg: "#EFECE5",
+  bgPanel: "#FCFAF6",
+  glass: "rgba(244,242,236,0.86)",
+  glassBorder: "rgba(40,35,30,0.11)",
+  sidebarBg: "rgba(238,236,229,0.92)",
   diffBg: "#FAF9F4",
-  diffHeaderBg: "rgba(250,249,244,0.9)",
+  diffHeaderBg: "rgba(250,249,244,0.92)",
   dialogBg: "#FFFFFF",
   windowBg: "#B8B2A5",
   shadowWindow:
-    "0 0 0 0.5px rgba(0,0,0,0.1), 0 40px 100px rgba(60,50,40,0.22), 0 8px 28px rgba(60,50,40,0.09)",
-  shadowEl: "0 2px 8px rgba(60,50,40,0.09), 0 1px 2px rgba(60,50,40,0.05)",
-  border: "rgba(40,35,30,0.10)",
+    "0 1px 0 inset rgba(255,255,255,0.9), 0 0 0 1px rgba(40,35,30,0.08), 0 32px 84px -22px rgba(48,38,28,0.22), 0 8px 24px -8px rgba(48,38,28,0.1)",
+  shadowEl: "0 1px 0 inset rgba(255,255,255,0.85), 0 6px 18px -8px rgba(48,38,28,0.14), 0 1px 3px rgba(48,38,28,0.06)",
+  border: "rgba(40,35,30,0.09)",
   text: "#262523",
-  textSec: "#54504A",
-  textMuted: "#7C766C",
-  textFaint: "#A8A198",
+  textSec: "#504C46",
+  textMuted: "#6F6A61",
+  textFaint: "#989188",
   accent: "#C15F3C",
   accentBg: "rgba(193,95,60,0.10)",
   accentFg: "#9E4A2C",
@@ -221,13 +222,13 @@ const BLUE_DARK: ThemeColors = {
   dialogBg: "rgba(28,29,34,0.99)",
   windowBg: "#0F1013",
   shadowWindow:
-    "0 0 0 0.5px rgba(255,255,255,0.06), 0 40px 100px rgba(0,0,0,0.8), 0 8px 28px rgba(0,0,0,0.5)",
-  shadowEl: "0 2px 12px rgba(0,0,0,0.4), 0 1px 3px rgba(0,0,0,0.28)",
+    "0 1px 0 inset rgba(255,255,255,0.07), 0 0 0 1px rgba(255,255,255,0.06), 0 32px 84px -18px rgba(0,0,0,0.72), 0 8px 24px -6px rgba(0,0,0,0.42)",
+  shadowEl: "0 1px 0 inset rgba(255,255,255,0.05), 0 6px 20px -6px rgba(0,0,0,0.42), 0 1px 3px rgba(0,0,0,0.26)",
   border: "rgba(255,255,255,0.09)",
   text: "#E6E7EB",
-  textSec: "#A9ABB3",
-  textMuted: "#7C7F88",
-  textFaint: "#54565E",
+  textSec: "#AEB0B8",
+  textMuted: "#868992",
+  textFaint: "#5E616A",
   accent: "#5C7CFA",
   accentBg: "rgba(92,124,250,0.15)",
   accentFg: "#A9B9FD",
@@ -255,23 +256,23 @@ const BLUE_DARK: ThemeColors = {
 };
 
 const BLUE_LIGHT: ThemeColors = {
-  bg: "#F3F5F9",
-  bgPanel: "#FBFCFE",
-  glass: "rgba(243,245,249,0.82)",
-  glassBorder: "rgba(30,40,60,0.12)",
-  sidebarBg: "rgba(232,236,242,0.9)",
+  bg: "#EEF1F7",
+  bgPanel: "#FCFDFF",
+  glass: "rgba(243,245,249,0.86)",
+  glassBorder: "rgba(30,40,60,0.11)",
+  sidebarBg: "rgba(232,236,242,0.92)",
   diffBg: "#F6F8FC",
-  diffHeaderBg: "rgba(246,248,252,0.9)",
+  diffHeaderBg: "rgba(246,248,252,0.92)",
   dialogBg: "#FFFFFF",
   windowBg: "#AFB6C4",
   shadowWindow:
-    "0 0 0 0.5px rgba(0,0,0,0.1), 0 40px 100px rgba(40,50,70,0.22), 0 8px 28px rgba(40,50,70,0.09)",
-  shadowEl: "0 2px 8px rgba(40,50,70,0.09), 0 1px 2px rgba(40,50,70,0.05)",
-  border: "rgba(30,35,50,0.10)",
+    "0 1px 0 inset rgba(255,255,255,0.9), 0 0 0 1px rgba(30,40,60,0.08), 0 32px 84px -22px rgba(34,44,68,0.22), 0 8px 24px -8px rgba(34,44,68,0.1)",
+  shadowEl: "0 1px 0 inset rgba(255,255,255,0.85), 0 6px 18px -8px rgba(34,44,68,0.14), 0 1px 3px rgba(34,44,68,0.06)",
+  border: "rgba(30,35,50,0.09)",
   text: "#1A1B1E",
-  textSec: "#4A4D57",
-  textMuted: "#71757F",
-  textFaint: "#A2A6B0",
+  textSec: "#464953",
+  textMuted: "#676B76",
+  textFaint: "#9499A4",
   accent: "#4263EB",
   accentBg: "rgba(66,99,235,0.10)",
   accentFg: "#3452D4",
@@ -331,12 +332,12 @@ function buildHalf(h: Half, dark: boolean): ThemeColors {
     diffHeaderBg: rgba(h.diff, 0.9),
     dialogBg: dark ? rgba(h.dialog, 0.99) : h.dialog,
     shadowWindow: dark
-      ? "0 0 0 0.5px rgba(255,255,255,0.06), 0 40px 100px rgba(0,0,0,0.8), 0 8px 28px rgba(0,0,0,0.5)"
-      : "0 0 0 0.5px rgba(0,0,0,0.1), 0 40px 100px rgba(30,35,45,0.22), 0 8px 28px rgba(30,35,45,0.09)",
+      ? "0 1px 0 inset rgba(255,255,255,0.07), 0 0 0 1px rgba(255,255,255,0.06), 0 32px 84px -18px rgba(0,0,0,0.72), 0 8px 24px -6px rgba(0,0,0,0.42)"
+      : "0 1px 0 inset rgba(255,255,255,0.9), 0 0 0 1px rgba(30,35,45,0.08), 0 32px 84px -22px rgba(30,35,45,0.22), 0 8px 24px -8px rgba(30,35,45,0.1)",
     shadowEl: dark
-      ? "0 2px 12px rgba(0,0,0,0.4), 0 1px 3px rgba(0,0,0,0.28)"
-      : "0 2px 8px rgba(30,35,45,0.09), 0 1px 2px rgba(30,35,45,0.05)",
-    border: line(dark ? 0.09 : 0.10),
+      ? "0 1px 0 inset rgba(255,255,255,0.05), 0 6px 20px -6px rgba(0,0,0,0.42), 0 1px 3px rgba(0,0,0,0.26)"
+      : "0 1px 0 inset rgba(255,255,255,0.85), 0 6px 18px -8px rgba(30,35,45,0.14), 0 1px 3px rgba(30,35,45,0.06)",
+    border: line(dark ? 0.09 : 0.09),
     text: h.text, textSec: h.textSec, textMuted: h.textMuted, textFaint: h.textFaint,
     accent: h.accent, accentBg: rgba(h.accent, bgA), accentFg: h.accentFg,
     accent2: h.accent2, accent2Bg: rgba(h.accent2, bgA), accent2Fg: h.accent2Fg,
@@ -361,44 +362,44 @@ function buildPalette(id: PaletteId, label: string, dark: Half, light: Half): Pa
 const GREEN = buildPalette("green", "森野绿",
   { bg: "#181B19", bgPanel: "#121412", windowBg: "#0C0E0C",
     sidebar: "#141614", diff: "#101210", dialog: "#22251F",
-    text: "#E4E9E3", textSec: "#A7B0A6", textMuted: "#7B857A", textFaint: "#535B52",
+    text: "#E4E9E3", textSec: "#ABB4AA", textMuted: "#848F83", textFaint: "#5B645A",
     accent: "#3FB27F", accentFg: "#83D9AE", accent2: "#2DB8A8", accent2Fg: "#7ED9CD", accent3: "#E0A44E", accent3Fg: "#F0C583" },
-  { bg: "#F1F5F1", bgPanel: "#FBFDFA", windowBg: "#AEBBAE",
+  { bg: "#ECF1EC", bgPanel: "#FCFEFB", windowBg: "#AEBBAE",
     sidebar: "#E7EDE6", diff: "#F5F9F4", dialog: "#FFFFFF",
-    text: "#18201A", textSec: "#495049", textMuted: "#6F776E", textFaint: "#A0A89F",
+    text: "#18201A", textSec: "#454C45", textMuted: "#656D64", textFaint: "#949C93",
     accent: "#1F9D63", accentFg: "#177349", accent2: "#1E93C4", accent2Fg: "#156F96", accent3: "#CA8A00", accent3Fg: "#9E6A00" });
 
 // 暮光紫 — violet / dracula
 const VIOLET = buildPalette("violet", "暮光紫",
   { bg: "#1E1B26", bgPanel: "#17141F", windowBg: "#100E17",
     sidebar: "#1A1723", diff: "#141119", dialog: "#26222F",
-    text: "#E8E4F0", textSec: "#AEA8BE", textMuted: "#807A90", textFaint: "#575267",
+    text: "#E8E4F0", textSec: "#B3ADC3", textMuted: "#8A849A", textFaint: "#605A70",
     accent: "#A98BFF", accentFg: "#C9B6FF", accent2: "#FF79C6", accent2Fg: "#FFB0DE", accent3: "#59C9E8", accent3Fg: "#9BE0F2" },
-  { bg: "#F5F2FB", bgPanel: "#FCFBFE", windowBg: "#B7B0C6",
+  { bg: "#F0ECF8", bgPanel: "#FDFCFF", windowBg: "#B7B0C6",
     sidebar: "#EDE8F5", diff: "#F8F5FC", dialog: "#FFFFFF",
-    text: "#211C2B", textSec: "#4E475C", textMuted: "#746D82", textFaint: "#A49DB2",
+    text: "#211C2B", textSec: "#4A4358", textMuted: "#6A6378", textFaint: "#9891A6",
     accent: "#7C4DFF", accentFg: "#5B2FD6", accent2: "#D6459A", accent2Fg: "#A82F76", accent3: "#2196C4", accent3Fg: "#166F94" });
 
 // 玫瑰 — rose / rosé pine
 const ROSE = buildPalette("rose", "玫瑰",
   { bg: "#221A1E", bgPanel: "#1B1418", windowBg: "#130E11",
     sidebar: "#1E1619", diff: "#171114", dialog: "#2A2126",
-    text: "#F0E4E9", textSec: "#BEA8B1", textMuted: "#8F7A83", textFaint: "#63525A",
+    text: "#F0E4E9", textSec: "#C2ACB5", textMuted: "#98828B", textFaint: "#6C5B63",
     accent: "#EB6F92", accentFg: "#F4A6BD", accent2: "#C4A7E7", accent2Fg: "#DBC7F2", accent3: "#F6C177", accent3Fg: "#FAD6A0" },
-  { bg: "#FBF2F4", bgPanel: "#FEFBFC", windowBg: "#C6B0B6",
+  { bg: "#F6ECEF", bgPanel: "#FFFCFD", windowBg: "#C6B0B6",
     sidebar: "#F5E8EC", diff: "#FDF5F7", dialog: "#FFFFFF",
-    text: "#2B1C22", textSec: "#5C4750", textMuted: "#836D75", textFaint: "#B39DA4",
+    text: "#2B1C22", textSec: "#56424B", textMuted: "#766169", textFaint: "#A58F97",
     accent: "#C4457A", accentFg: "#98305C", accent2: "#907AA9", accent2Fg: "#6E5A85", accent3: "#B57A1E", accent3Fg: "#8A5C12" });
 
 // 石墨 — graphite / minimalist neutral
 const GRAPHITE = buildPalette("graphite", "石墨",
   { bg: "#1B1C1E", bgPanel: "#151618", windowBg: "#0D0E0F",
     sidebar: "#18191B", diff: "#111213", dialog: "#232426",
-    text: "#ECEEF2", textSec: "#B8BCC4", textMuted: "#8D919A", textFaint: "#666A72",
+    text: "#ECEEF2", textSec: "#B8BCC4", textMuted: "#8F949D", textFaint: "#666A72",
     accent: "#4563D3", accentFg: "#AFC0FF", accent2: "#4563D3", accent2Fg: "#AFC0FF", accent3: "#4563D3", accent3Fg: "#AFC0FF" },
-  { bg: "#F4F5F7", bgPanel: "#FCFCFD", windowBg: "#B4B6BA",
+  { bg: "#EFF1F4", bgPanel: "#FDFDFE", windowBg: "#B4B6BA",
     sidebar: "#EFF1F4", diff: "#F7F8FA", dialog: "#FFFFFF",
-    text: "#181A1F", textSec: "#444851", textMuted: "#6B707A", textFaint: "#9297A1",
+    text: "#181A1F", textSec: "#444851", textMuted: "#656A74", textFaint: "#8E939D",
     accent: "#4567F2", accentFg: "#2F50D5", accent2: "#4567F2", accent2Fg: "#2F50D5", accent3: "#4567F2", accent3Fg: "#2F50D5" });
 
 // Theme families: each supplies a light + dark variant. `themeMode`
@@ -548,7 +549,7 @@ function glassStyle(t: ThemeColors, extra: React.CSSProperties = {}): React.CSSP
     background: t.glass,
     backdropFilter: "blur(18px) saturate(135%)",
     WebkitBackdropFilter: "blur(18px) saturate(135%)",
-    borderBottom: `0.5px solid ${t.glassBorder}`,
+    borderBottom: `1px solid ${t.glassBorder}`,
     ...extra,
   };
 }
@@ -738,7 +739,7 @@ function OperationCapsule({ kind, title, context, progress, outcome, settledPhas
       }}
       aria-label={tf("{0}，项目 {1}，分支 {2}", title, context.project, context.branch)}
       style={{ right: 16, bottom: 40, zIndex: 300, background: t.dialogBg,
-        border: `0.5px solid ${t.glassBorder}`, borderRadius: R + 6, boxShadow: t.shadowWindow,
+        border: `1px solid ${t.glassBorder}`, borderRadius: R + 6, boxShadow: t.shadowWindow,
         "--gk-operation-accent": statusColor, "--gk-operation-track": t.inputBg } as React.CSSProperties}>
       <div className="gk-operation-summary flex items-center gap-2.5 px-3.5">
         <StatusIcon size={15} className={`${running ? "animate-spin " : ""}flex-shrink-0`} aria-hidden="true" style={{ color: statusColor }} />
@@ -785,7 +786,7 @@ function OperationCapsule({ kind, title, context, progress, outcome, settledPhas
                 <button onClick={onCancel} disabled={cancelling}
                   className="gk-operation-cancel px-3 py-1.5 text-[11px] font-medium"
                   style={{ color: cancelling ? t.textFaint : t.textMuted, borderRadius: R - 2,
-                    border: `0.5px solid ${t.inputBorder}`, cursor: cancelling ? "not-allowed" : "pointer",
+                    border: `1px solid ${t.inputBorder}`, cursor: cancelling ? "not-allowed" : "pointer",
                     "--gk-shell-hover": t.rowHover } as React.CSSProperties}>
                   {cancelling ? tx("取消中") : tx("取消")}
                 </button>
@@ -794,7 +795,7 @@ function OperationCapsule({ kind, title, context, progress, outcome, settledPhas
                   className="gk-operation-copy flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium"
                   style={{ color: copyState === "copied" ? t.green : copyState === "failed" ? t.red : t.textSec,
                     background: copyState === "copied" ? t.greenBg : copyState === "failed" ? t.redBg : "transparent",
-                    borderRadius: R - 2, border: `0.5px solid ${t.inputBorder}`,
+                    borderRadius: R - 2, border: `1px solid ${t.inputBorder}`,
                     cursor: copyState === "copying" ? "wait" : "pointer", "--gk-shell-hover": t.rowHover } as React.CSSProperties}>
                   <CopyStatusIcon size={12} aria-hidden="true" /> {copyLabel}
                 </button>
@@ -1120,7 +1121,7 @@ function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpan
     <div className="lk-drawer-file-diff flex flex-1 overflow-hidden" aria-busy={loading || undefined}>
       {/* File list */}
       <div className={`${fileList === "tree" ? "lk-commit-tree-pane" : "lk-drawer-files w-[225px]"} flex-shrink-0 overflow-y-auto`}
-        style={{ borderRight: `0.5px solid ${t.border}` }}>
+        style={{ borderRight: `1px solid ${t.border}` }}>
         <div className={fileList === "tree" ? undefined : "py-2"}>
           {loading ? <div role="status" aria-label={tx("正在读取差异…")}>
             {Array.from({ length: 6 }, (_, index) => <div key={index} className="flex items-center gap-2 px-4 py-3">
@@ -1170,7 +1171,7 @@ function FileDiffView({ files, selectedFile, onFileSelect, onRevealFile, onExpan
                       ? "opacity-100"
                       : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto"}`}
                     style={{ background: t.inputBg, color: t.textMuted, borderRadius: 6,
-                      border: `0.5px solid ${t.inputBorder}` }}
+                      border: `1px solid ${t.inputBorder}` }}
                     onMouseEnter={(e) => { e.currentTarget.style.background = t.accentBg; e.currentTarget.style.color = t.accent; }}
                     onMouseLeave={(e) => { e.currentTarget.style.background = t.inputBg; e.currentTarget.style.color = t.textMuted; }}
                     aria-label={`${fileManagerActionLabel()}：${file.path}`}
@@ -1258,7 +1259,7 @@ function CommitDetail({ commit, selectedFile, onFileSelect, onRevealFile, onExpa
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden" style={{ background: t.bgPanel }}>
-      <div className="flex-shrink-0 p-5" style={{ borderBottom: `0.5px solid ${t.border}` }}>
+      <div className="flex-shrink-0 p-5" style={{ borderBottom: `1px solid ${t.border}` }}>
         <div className="flex items-start gap-3 mb-4">
           <Avatar author={commit.author} size={32} />
           <div className="flex-1 min-w-0">
@@ -1414,18 +1415,18 @@ function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, initialP
     : activeBlame?.kind === "empty" ? tx("文件为空") : null;
 
   return <div className="gk-file-trace flex-1 min-w-0 min-h-0 flex flex-col" style={{ background: t.bgPanel }}>
-    <div className="flex-shrink-0 flex items-center gap-3 px-4 py-3 flex-wrap" style={{ borderBottom: `0.5px solid ${t.border}` }}>
+    <div className="flex-shrink-0 flex items-center gap-3 px-4 py-3 flex-wrap" style={{ borderBottom: `1px solid ${t.border}` }}>
       <span className="font-mono text-xs flex-1 min-w-0 truncate" title={filePath} style={{ color: t.text }}>{filePath}</span>
       <label className="flex items-center gap-2 text-[11px]" style={{ color: t.textSec }}>{tx("范围")}
         <select value={scope} aria-label={tx("追溯范围")} onChange={event => { if (expanded) onCloseExpanded(null); setScope(event.target.value as "anchor" | "latest"); }}
-          className="text-[11px] px-2 py-1" style={{ color: t.textSec, background: t.inputBg, border: `0.5px solid ${t.inputBorder}`, borderRadius: R - 3 }}>
+          className="text-[11px] px-2 py-1" style={{ color: t.textSec, background: t.inputBg, border: `1px solid ${t.inputBorder}`, borderRadius: R - 3 }}>
           <option value="anchor">{tf("截至 {0}",anchor.hash)}</option>
           <option value="latest">{branch ? tf("{0} 分支最新",branch) : tx("HEAD 最新历史")}</option>
         </select>
       </label>
     </div>
     <div className="gk-file-trace-columns flex-1 min-h-0 min-w-0">
-      <aside className="gk-file-trace-history min-h-0 overflow-y-auto py-3 px-2" style={{ borderRight: `0.5px solid ${t.border}` }} aria-label={tx("文件改动记录")}>
+      <aside className="gk-file-trace-history min-h-0 overflow-y-auto py-3 px-2" style={{ borderRight: `1px solid ${t.border}` }} aria-label={tx("文件改动记录")}>
         <div className="flex justify-between text-[11px] px-2 mb-2" style={{ color: t.textSec }}><span>{tx("改动记录")}</span>
           {activeHistory && <span>{tf(activeHistory.nextOffset === null ? "{0} 次" : "已加载 {0} 次",activeHistory.entries.length)}</span>}
         </div>
@@ -1458,7 +1459,7 @@ function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, initialP
       </aside>
       <div className="flex flex-col min-w-0 min-h-0">
         {activeSelection ? <>
-          <div className="flex-shrink-0 px-4 pt-4 pb-3" style={{ borderBottom: `0.5px solid ${t.border}` }}>
+          <div className="flex-shrink-0 px-4 pt-4 pb-3" style={{ borderBottom: `1px solid ${t.border}` }}>
             {entry ? <>
               <div className="text-xs font-medium mb-2 break-words" style={{ color: t.text }}>{entry.message}</div>
               <div className="text-[11px] flex items-center gap-2 flex-wrap" style={{ color: t.textSec }} title={entry.author.email}>
@@ -1471,7 +1472,7 @@ function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, initialP
               <div className="flex items-center gap-2 mt-2"><CommitHashButton hash={entry.fullHash} shortHash={entry.hash} />
                 {entry.parents.length > 1 ? <label className="ml-auto text-[11px] flex items-center gap-2" style={{ color: t.textSec }}>{tx("比较基准")}
                   <select aria-label={tx("比较父提交")} value={parentIndex} onChange={event => setParentIndex(Number(event.target.value))}
-                    className="px-1.5 py-1 font-mono" style={{ background: t.inputBg, color: t.textSec, border: `0.5px solid ${t.inputBorder}`, borderRadius: R - 3 }}>
+                    className="px-1.5 py-1 font-mono" style={{ background: t.inputBg, color: t.textSec, border: `1px solid ${t.inputBorder}`, borderRadius: R - 3 }}>
                     {entry.parents.map((parent,index) => <option key={parent} value={index}>{tf("父提交 {0}",index+1)} · {parent.slice(0,8)}</option>)}
                   </select>
                 </label> : <span className="ml-auto font-mono text-[11px]" style={{ color: t.textSec }}>{activeDetail?.parent?.slice(0,8) ?? (entry.parents[0]?.slice(0,8) || tx("初始版本"))} → {entry.hash}</span>}
@@ -1480,7 +1481,7 @@ function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, initialP
             </> : <DiffSkeleton />}
           </div>
           <div className="flex-shrink-0 flex gap-1 px-3 py-1" role="group" aria-label={tx("追溯内容")}
-            style={{ borderBottom: `0.5px solid ${t.border}` }}>
+            style={{ borderBottom: `1px solid ${t.border}` }}>
             {([['diff',tx("改动对比")],['blame',tx("逐行归属")]] as const).map(([value,label]) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}
               className="gk-detail-icon text-xs px-2 py-1.5 cursor-pointer" style={{ background: mode === value ? t.accentBg : "transparent", color: mode === value ? t.accentFg : t.textSec, borderRadius: R - 3 }}>{label}</button>)}
           </div>
@@ -1498,7 +1499,7 @@ function FileTracePanel({ repoPath, anchor, filePath, branch, expanded, initialP
             {annotationError ? <div className="px-4 py-5 text-xs" role="alert" style={{ color: t.red }}>{tf("无法读取逐行归属：{0}",annotationError)}{retryButton(() => setDetailRetry(value => value+1))}</div>
             : !activeBlame ? <DiffSkeleton /> : blameNotice ? <div className="h-full flex items-center justify-center text-xs px-4" style={{ color: t.textSec }}>{blameNotice}</div>
             : <>{activeBlame.lines.map((line,index) => <div key={line.line} className="grid font-mono text-[12px] leading-6" style={{ gridTemplateColumns: "124px 40px minmax(0,1fr)" }}>
-              <div style={{ background: t.bgPanel, borderRight: `0.5px solid ${t.border}` }}>
+              <div style={{ background: t.bgPanel, borderRight: `1px solid ${t.border}` }}>
                 {(index === 0 || activeBlame.lines[index-1].hash !== line.hash) && <button type="button"
                   className="gk-detail-icon w-full px-2 py-1 text-left cursor-pointer" style={{ color: t.textSec }}
                   title={`${line.author_name} <${line.author_email}>\n${formatFullDate(line.author_date)}\n${line.summary}\n${line.hash}`}
@@ -1859,7 +1860,7 @@ function WorkingFileDiff({ file, repoPath }: { file: WorkingFile; repoPath: stri
     <CodeDiffSurface key={`${repoPath}:${file.path}:${file.staged}:${file.status}`} source={diffSource(repoPath, workingFileKey(file), file.path)} filePath={file.path} diff={file.diff}
       countChanges
       statusLabel={statusLabel} statusColor={statusColor}
-      toolbar={<div className="flex items-center justify-between gap-3 px-4 py-2 text-[12px]" style={{ color: t.textMuted, borderBottom: `0.5px solid ${t.border}` }}>
+      toolbar={<div className="flex items-center justify-between gap-3 px-4 py-2 text-[12px]" style={{ color: t.textMuted, borderBottom: `1px solid ${t.border}` }}>
         <span>{file.staged ? tx("本次提交的改动") : tx("尚未加入提交的改动")}</span>
         <span className="text-[11px] flex-shrink-0">{file.staged ? tx("HEAD → 暂存区") : tx("暂存区 → 工作区")}</span>
       </div>}
@@ -2102,21 +2103,22 @@ export function Modal({ title, Icon, onClose, width = 480, children, footer, clo
         style={{ background: variant ? "rgba(12,16,24,0.30)" : "rgba(0,0,0,0.45)" }} {...press(onClose)} />
       <div role="dialog" aria-modal="true" aria-label={title} aria-hidden={closing || undefined}
         ref={element => { dialogRef.current = element; if (element) element.inert = closing; }}
-        className={`relative flex flex-col ${closing ? "gk-modal-out" : "gk-modal-in"}`}
+        className={`gk-form-modal relative flex flex-col ${closing ? "gk-modal-out" : "gk-modal-in"}`}
         onAnimationEnd={(event) => {
           if (closing && event.currentTarget === event.target && event.animationName === "gk-modal-out") onExited?.();
         }}
         style={{ width, maxWidth: "calc(100vw - 32px)", maxHeight: "85vh",
         background: t.dialogBg,
-        border: `0.5px solid ${t.glassBorder}`, borderRadius: variant ? 20 : R + 2, boxShadow: t.shadowWindow, overflow: "hidden" }}>
-        <div className="flex-shrink-0 flex items-center gap-2.5 px-5 py-3.5" style={{ borderBottom: variant ? undefined : `0.5px solid ${t.border}` }}>
-          <div className="flex items-center justify-center rounded-full flex-shrink-0" style={{ width: 30, height: 30, borderRadius: variant ? 10 : undefined, background: t.accentBg }}>
-            <Icon size={15} style={{ color: t.accent }} />
+        border: `1px solid ${t.glassBorder}`, borderRadius: variant ? 20 : 18, boxShadow: t.shadowWindow, overflow: "hidden" }}>
+        <div className="flex-shrink-0 flex items-center gap-2.5 px-5 py-3.5" style={{ borderBottom: variant ? undefined : `1px solid ${t.border}` }}>
+          <div className="gk-form-modal-icon flex items-center justify-center flex-shrink-0"
+            style={{ background: t.accentBg, color: t.accent }}>
+            <Icon size={15} aria-hidden="true" />
           </div>
           <span className="gk-heading text-sm font-semibold flex-1" style={{ color: t.text }}>{title}</span>
           <button {...press(onClose)}
             aria-label={tf("关闭{0}", title)} title={tx("关闭")}
-            className="flex items-center justify-center w-7 h-7 cursor-pointer" style={{ color: t.textMuted, borderRadius: R - 3 }}
+            className="gk-form-modal-close flex items-center justify-center w-7 h-7 cursor-pointer" style={{ color: t.textMuted }}
             onMouseEnter={(e) => (e.currentTarget.style.background = t.inputBg)}
             onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}>
             <X size={15} />
@@ -2124,7 +2126,7 @@ export function Modal({ title, Icon, onClose, width = 480, children, footer, clo
         </div>
         <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 flex flex-col gap-4">{children}</div>
         {footer && (
-          <div className="gk-modal-footer flex-shrink-0 flex items-center justify-end gap-2 px-5 py-3.5" style={{ borderTop: `0.5px solid ${t.border}` }}>
+          <div className="gk-modal-footer flex-shrink-0 flex items-center justify-end gap-2 px-5 py-3.5" style={{ borderTop: `1px solid ${t.border}` }}>
             {footer}
           </div>
         )}
@@ -2138,6 +2140,7 @@ function CommitSearchDialog({ commits, ready, errored, onClose, onSelect }: {
   onClose: () => void; onSelect: (commit: Commit) => void;
 }) {
   const t = useTheme();
+  const searchBranchColor = useBranchColor();
   const [query, setQuery] = useState("");
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const deferredQuery = useDeferredValue(normalizedQuery);
@@ -2195,37 +2198,35 @@ function CommitSearchDialog({ commits, ready, errored, onClose, onSelect }: {
   }, []);
   useEffect(() => { resultsRef.current?.scrollTo({ top: 0 }); }, [deferredQuery]);
   return (
-    <div className="fixed inset-0 flex items-center justify-center" aria-hidden={closing || undefined} style={{ zIndex: 200, pointerEvents: closing ? "none" : undefined }}>
-      <div className={`absolute inset-0 ${closing ? "gk-overlay-out" : "gk-overlay-in"}`}
-        style={{ background: "rgba(0,0,0,0.45)" }} {...press(requestClose)} />
+    <div className="gk-search-layer fixed inset-0 flex items-start justify-center" aria-hidden={closing || undefined}
+      data-dark={t.isDark || undefined} style={{ pointerEvents: closing ? "none" : undefined }}>
+      <div className={`gk-search-scrim absolute inset-0 ${closing ? "gk-overlay-out" : "gk-overlay-in"}`} {...press(requestClose)} />
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={tx("搜索提交")}
-        className={`relative flex flex-col min-h-0 overflow-hidden ${closing ? "gk-modal-out" : "gk-modal-in"}`}
+        className={`gk-search-dialog relative flex flex-col min-h-0 overflow-hidden ${closing ? "gk-modal-out" : "gk-modal-in"}`}
         onAnimationEnd={(event) => {
           if (closing && event.currentTarget === event.target && event.animationName === "gk-modal-out") finishClose();
         }}
-        style={{ width: 620, maxWidth: "calc(100vw - 32px)", maxHeight: "85vh",
-          background: t.dialogBg, borderRadius: R + 2,
-          boxShadow: t.shadowWindow,
-          "--gk-search-input-bg": t.inputBg, "--gk-search-input-hover": t.rowHover,
-          "--gk-search-clear-hover": t.inputBorder, "--gk-search-muted": t.textMuted,
-          "--gk-search-text": t.text } as React.CSSProperties}>
-        <div className="gk-search-input-row flex items-center gap-2.5 h-11 flex-shrink-0 px-3"
-          style={{ borderBottom: `0.5px solid ${t.inputBorder}` }}>
-          <Search size={16} className="flex-shrink-0" aria-hidden="true" style={{ color: t.textMuted }} />
+        style={{ background: t.dialogBg, borderColor: t.glassBorder, boxShadow: t.shadowWindow,
+          "--gk-search-border": t.border, "--gk-search-chip": t.rowHover, "--gk-search-hover": t.inputBorder,
+          "--gk-search-muted": t.textMuted, "--gk-search-text": t.text,
+          "--gk-search-secondary": t.textSec, "--gk-search-neutral": t.inputBg } as React.CSSProperties}>
+        <div className="gk-search-input-row flex items-center gap-2.5 flex-shrink-0 px-4">
+          <Search size={17} className="flex-shrink-0" aria-hidden="true" />
           <input ref={inputRef} value={query} onChange={(event) => setQuery(event.target.value)}
             aria-label={tx("搜索提交")} placeholder={tx("搜索消息、作者、分支或哈希…")} autoComplete="off" spellCheck={false}
-            className="gk-search-input min-w-0 flex-1 h-6 bg-transparent text-sm leading-6 outline-none"
-            style={{ color: t.text }} onKeyDown={(event) => {
+            className="gk-search-input min-w-0 flex-1 bg-transparent outline-none" onKeyDown={(event) => {
               if (event.key === "ArrowDown") { event.preventDefault(); resultsRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus(); }
               if (event.key === "Enter" && results[0] && !searching && ready && !errored) { event.preventDefault(); selectCommit(results[0]); }
             }} />
           {query && <button type="button" aria-label={tx("清空搜索")}
             {...press(() => { setQuery(""); inputRef.current?.focus(); })}
-            className="gk-search-clear flex items-center justify-center w-6 h-6 flex-shrink-0 rounded-full cursor-pointer">
+            className="gk-search-clear flex items-center justify-center w-6 h-6 flex-shrink-0 cursor-pointer">
             <X size={13} aria-hidden="true" />
           </button>}
+          <button type="button" aria-label={tx("关闭")} aria-keyshortcuts="Escape" {...press(requestClose)}
+            className="gk-search-key gk-search-close cursor-pointer">Esc</button>
         </div>
-        <div ref={resultsRef} className="gk-search-results overflow-y-auto min-h-0 p-1" style={{ height: 320 }}
+        <div ref={resultsRef} className="gk-search-results overflow-y-auto min-h-0 p-2"
           aria-label={tx("搜索结果")} aria-busy={searching || !ready} onKeyDown={(event) => {
             if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
             const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
@@ -2236,8 +2237,8 @@ function CommitSearchDialog({ commits, ready, errored, onClose, onSelect }: {
             buttons[Math.max(0, Math.min(next, buttons.length - 1))]?.focus();
           }}>
           {!errored && !ready ? <div role="status" aria-label={tx("正在读取提交…")} aria-busy="true" className="py-1">
-            {Array.from({ length: 5 }, (_, index) => <div key={index} className="flex items-start gap-2.5 px-3 py-3">
-              <Skeleton width={15} height={15} color={t.rowHover} circle className="mt-0.5" />
+            {Array.from({ length: 5 }, (_, index) => <div key={index} className="flex items-center gap-2.5 px-3 py-2.5">
+              <Skeleton color={t.rowHover} className="gk-search-state-icon" />
               <div className="flex flex-col gap-2 min-w-0 flex-1">
                 <Skeleton width={`${76 - index % 3 * 13}%`} height={12} color={t.rowHover} />
                 <Skeleton width="44%" height={10} color={t.rowHover} />
@@ -2245,32 +2246,54 @@ function CommitSearchDialog({ commits, ready, errored, onClose, onSelect }: {
               <Skeleton width={42} height={10} color={t.rowHover} />
             </div>)}
           </div> : errored || results.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center gap-1 text-center px-4" style={{ color: t.textMuted }}>
-              <span className="flex items-center justify-center w-8 h-8 mb-1 rounded-md" style={{ background: t.inputBg }}>
-                <Search size={16} aria-hidden="true" />
+            <div className="gk-search-empty h-full flex flex-col items-center justify-center gap-1.5 text-center px-4">
+              <span className="gk-search-state-icon mb-1">
+                {errored ? <AlertCircle size={18} aria-hidden="true" /> : <Search size={18} aria-hidden="true" />}
               </span>
-              <span className="text-xs font-medium" style={{ color: t.text }}>
+              <strong>
                 {errored ? tx("加载失败") : deferredQuery ? tx("没有匹配的提交") : tx("这个仓库还没有提交")}
-              </span>
-              {(errored || (ready && deferredQuery)) && <span className="text-[11px]">
+              </strong>
+              {(errored || (ready && deferredQuery)) && <span>
                 {errored ? tx("仓库加载失败，请关闭搜索后重试") : tx("换个关键词再试")}
               </span>}
             </div>
-          ) : <GlideList key={deferredQuery} className="gap-px" style={{ "--gk-glide-hover": t.rowHover } as React.CSSProperties}>
-            {results.map((commit) => (
-              <button key={commit.fullHash} data-glide-row type="button" disabled={searching} onClick={() => selectCommit(commit)}
-                className="gk-search-result relative flex items-start gap-2.5 w-full px-3 py-3 text-left cursor-pointer"
-                style={{ borderRadius: R - 3, color: t.text }}>
-                <GitCommit size={15} className="flex-shrink-0 mt-0.5" aria-hidden="true" style={{ color: t.accent }} />
+          ) : <GlideList key={deferredQuery} className="gk-search-list gap-px">
+            {results.map((commit) => {
+              const branch = commit.branchLabel;
+              const date = commit.committerDate ?? commit.date;
+              return <button key={commit.fullHash} data-glide-row type="button" disabled={searching} onClick={() => selectCommit(commit)}
+                className="gk-search-result relative flex items-center gap-2.5 w-full px-3 py-2.5 text-left cursor-pointer">
+                <span className="gk-search-commit-icon" aria-hidden="true"><GitCommit size={14} /></span>
                 <span className="flex flex-col gap-1 min-w-0 flex-1">
-                  <span className="text-xs font-medium truncate" title={commit.message}>{commit.message}</span>
-                  <span className="text-[11px] truncate" style={{ color: t.textMuted }}>{commit.author.name} · {commit.hash} · {commit.branchLabel || tx("提交")}</span>
+                  <span className="flex items-baseline justify-between gap-2 min-w-0">
+                    <span className="gk-search-subject truncate" title={commit.message}>{commit.message}</span>
+                    <time className="gk-search-time" dateTime={date} title={tf("提交时间：{0}", formatFullDate(date))}>{formatRelativeTime(date)}</time>
+                  </span>
+                  <span className="gk-search-meta">
+                    <span className="gk-search-author truncate" title={commit.author.name}>{commit.author.name}</span>
+                    <code className="gk-search-hash" title={commit.fullHash}>{commit.hash}</code>
+                    {branch && <span className="gk-search-branch" title={branch}
+                      style={{ "--gk-search-branch": searchBranchColor(branch) } as React.CSSProperties}>
+                      <span className="truncate">{branch}</span>
+                    </span>}
+                  </span>
                 </span>
-                <span className="text-[11px] flex-shrink-0" title={tf("提交时间：{0}", formatFullDate(commit.committerDate ?? commit.date))} style={{ color: t.textMuted }}>{formatRelativeTime(commit.committerDate ?? commit.date)}</span>
-              </button>
-            ))}
+              </button>;
+            })}
           </GlideList>}
         </div>
+        <footer className="gk-search-footer">
+          <span className="gk-search-shortcuts">
+            <span><kbd className="gk-search-key">↑↓</kbd>{tx("选择")}</span>
+            <span><kbd className="gk-search-key">↵</kbd>{tx("打开")}</span>
+            <span><kbd className="gk-search-key">Esc</kbd>{tx("关闭")}</span>
+          </span>
+          <span className="gk-search-count" aria-live="polite">
+            {ready && !errored && (matches.length > results.length
+              ? tf("显示前 {0} / {1} 条", results.length, matches.length)
+              : tf("共 {0} 条提交", matches.length))}
+          </span>
+        </footer>
       </div>
     </div>
   );
@@ -2297,12 +2320,12 @@ function ConfirmDialog({ title, message, confirmLabel, busy, danger = true, onCa
       footer={
         <>
           <button {...press(onCancel)}
-            className="px-3.5 py-2 text-xs font-medium cursor-pointer"
-            style={{ color: t.textMuted, borderRadius: R - 2, border: `0.5px solid ${t.inputBorder}` }}>{tx("取消")}</button>
+            className="gk-modal-secondary px-3.5 py-2 text-xs font-medium cursor-pointer"
+            style={{ color: t.textMuted, border: `1px solid ${t.inputBorder}` }}>{tx("取消")}</button>
           <button {...(busy ? {} : press(onConfirm))} disabled={busy}
             className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
             style={{ background: busy ? t.disabledBg : danger ? t.red : t.accent, color: busy ? t.textMuted : "#fff",
-              borderRadius: R - 2, cursor: busy ? "not-allowed" : "pointer" }}>
+              cursor: busy ? "not-allowed" : "pointer" }}>
             {busy && <RefreshCw size={12} className="animate-spin" />}
             {confirmLabel}
           </button>
@@ -2321,12 +2344,12 @@ function ModalFooter({ onCancel, onConfirm, confirmLabel, disabled, busy, danger
   return (
     <>
       <button {...press(onCancel)}
-        className="px-3.5 py-2 text-xs font-medium cursor-pointer"
-        style={{ color: t.textMuted, borderRadius: R - 2, border: `0.5px solid ${t.inputBorder}` }}>{tx("取消")}</button>
+        className="gk-modal-secondary px-3.5 py-2 text-xs font-medium cursor-pointer"
+        style={{ color: t.textMuted, border: `1px solid ${t.inputBorder}` }}>{tx("取消")}</button>
       <button {...(dis ? {} : press(onConfirm))} disabled={dis}
         className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
         style={{ background: dis ? t.disabledBg : danger ? t.red : t.accent, color: dis ? t.textMuted : "#fff",
-          borderRadius: R - 2, cursor: dis ? "not-allowed" : "pointer" }}>
+          cursor: dis ? "not-allowed" : "pointer" }}>
         {busy && <RefreshCw size={12} className="animate-spin" />}
         {confirmLabel}
       </button>
@@ -2450,7 +2473,7 @@ function ForcePushDialog({ request, onCancel, onConfirm }: {
 
 // Shared field control styling.
 const dlgCtl = (t: ThemeColors, err = false): React.CSSProperties =>
-  ({ background: t.inputBg, color: t.text, border: `0.5px solid ${err ? t.red + "88" : t.inputBorder}`, borderRadius: R - 2 });
+  ({ background: t.inputBg, color: t.text, border: `1px solid ${err ? t.red + "88" : t.inputBorder}`, borderRadius: "var(--gk-radius-sm)" });
 
 // ─── CreateRepoDialog (connect a GitHub / GitLab remote) ────────────────────
 
@@ -2478,7 +2501,7 @@ function CreateRepoDialog({ accounts, defaultName, hasHead, created, busy, onCan
     return (
       <button disabled={locked} aria-label={label} aria-pressed={active} {...press(() => { if (!locked) setIsPrivate(val); })}
         className="flex-1 flex flex-col gap-0.5 px-3 py-2 text-left cursor-pointer"
-        style={{ borderRadius: R - 2, border: `0.5px solid ${active ? t.accent : t.inputBorder}`,
+        style={{ borderRadius: R - 2, border: `1px solid ${active ? t.accent : t.inputBorder}`,
           background: active ? t.accentBg : "transparent" }}>
         <span className="text-xs font-medium" style={{ color: active ? t.accentFg : t.text }}>{label}</span>
         <span className="text-[10px]" style={{ color: t.textSec }}>{desc}</span>
@@ -2563,7 +2586,7 @@ function AccountPickerDialog({ action, accounts, canRemember, onPick, onCancel }
           return (
             <button key={a.id} {...press(() => onPick(a, remember))}
               className="flex items-center gap-2.5 px-3 py-2.5 text-left cursor-pointer transition-colors"
-              style={{ borderRadius: R - 2, border: `0.5px solid ${t.border}`, background: "transparent" }}
+              style={{ borderRadius: R - 2, border: `1px solid ${t.border}`, background: "transparent" }}
               onMouseEnter={(e) => (e.currentTarget.style.background = t.rowHover)}
               onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}>
               <div className="flex items-center justify-center rounded-full flex-shrink-0"
@@ -2585,7 +2608,7 @@ function AccountPickerDialog({ action, accounts, canRemember, onPick, onCancel }
           <div className="flex items-center justify-center flex-shrink-0" style={{
             width: 14, height: 14, marginTop: 1, borderRadius: 4,
             background: remember ? t.accent : "transparent",
-            border: `0.5px solid ${remember ? t.accent : t.inputBorder}` }}>
+            border: `1px solid ${remember ? t.accent : t.inputBorder}` }}>
             {remember && <Check size={10} strokeWidth={3} style={{ color: t.isDark ? "#0d0d0d" : "#fff" }} />}
           </div>
           <span className="text-[11px]" style={{ color: remember ? t.text : t.textMuted }}>
@@ -2653,13 +2676,13 @@ function CloneDialog({ onClose, onDone }: {
   const cancelFooter = (
     <>
       <button {...(busy ? {} : press(onClose))} disabled={busy}
-        className="px-3.5 py-2 text-xs font-medium"
-        style={{ color: busy ? t.textFaint : t.textMuted, borderRadius: R - 2,
-          border: `0.5px solid ${t.inputBorder}`, cursor: busy ? "not-allowed" : "pointer" }}>{tx("取消")}</button>
+        className="gk-modal-secondary px-3.5 py-2 text-xs font-medium"
+        style={{ color: busy ? t.textFaint : t.textMuted,
+          border: `1px solid ${t.inputBorder}`, cursor: busy ? "not-allowed" : "pointer" }}>{tx("取消")}</button>
       <button {...(canSubmit ? press(submit) : {})} disabled={!canSubmit}
         className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
         style={{ background: canSubmit ? t.accent : t.inputBg, color: canSubmit ? "#fff" : t.textFaint,
-          borderRadius: R - 2, cursor: canSubmit ? "pointer" : "not-allowed" }}>
+          cursor: canSubmit ? "pointer" : "not-allowed" }}>
         {busy ? <RefreshCw size={12} className="animate-spin" /> : <Cloud size={12} />}
         {busy ? tx("克隆中…") : tx("克隆")}
       </button>
@@ -2794,7 +2817,7 @@ function CreateBranchDialog({ branches, defaultBase, dirty, onCancel, onConfirm 
                 <button key={m.key} {...press(() => setMode(m.key))}
                   className="flex items-start gap-2.5 px-3 py-2 text-left cursor-pointer transition-colors"
                   style={{ borderRadius: R - 2,
-                    border: `0.5px solid ${active ? tint : t.inputBorder}`,
+                    border: `1px solid ${active ? tint : t.inputBorder}`,
                     background: active ? tint + "14" : "transparent" }}>
                   <m.Icon size={14} className="flex-shrink-0 mt-0.5" style={{ color: active ? tint : t.textMuted }} />
                   <div className="flex flex-col min-w-0 flex-1">
@@ -2894,7 +2917,7 @@ function TagDialog({ path, currentBranch, busy, onCancel, onConfirm }: {
       <div className="flex flex-col gap-1.5">
         <span className="text-[11px] font-medium" style={{ color: t.textMuted }}>{tx("已有标签")}</span>
         <div className="flex flex-col max-h-40 overflow-y-auto"
-          style={{ border: `0.5px solid ${t.inputBorder}`, borderRadius: R - 2, background: t.inputBg }}>
+          style={{ border: `1px solid ${t.inputBorder}`, borderRadius: R - 2, background: t.inputBg }}>
           {tags === null ? (
             <div role="status" aria-label={tx("加载中…")} aria-busy="true">
               {[84, 66, 74, 58].map((width, index) => <div key={index} className="flex items-center gap-2 px-3 py-2">
@@ -2974,7 +2997,7 @@ function LocalMergeDialog({ path, branch, sources, initialSource, dirty, onCance
     finally { setMerging(false); }
   };
   const recoveryButtonStyle = {
-    color: t.textSec, border: `0.5px solid ${t.inputBorder}`, borderRadius: R - 2,
+    color: t.textSec, border: `1px solid ${t.inputBorder}`, borderRadius: R - 2,
     "--gk-shell-hover": t.rowHover,
   } as React.CSSProperties;
   return <Modal title={tx("合并分支")} Icon={GitMerge} width={540} onClose={close}
@@ -3176,11 +3199,11 @@ function CherryPickConflictDialog({ commit, target, files, onCancel, onContinue 
         <div className="flex flex-col gap-2.5 w-full">
           <div className="flex items-center justify-end gap-2">
             <button {...press(onCancel)}
-              className="px-3.5 py-2 text-xs font-medium cursor-pointer"
-              style={{ color: t.textMuted, borderRadius: R - 2, border: `0.5px solid ${t.inputBorder}` }}>{tx("取消")}</button>
+              className="gk-modal-secondary px-3.5 py-2 text-xs font-medium cursor-pointer"
+              style={{ color: t.textMuted, border: `1px solid ${t.inputBorder}` }}>{tx("取消")}</button>
             <button {...press(() => onContinue(useKal && kalReady))}
               className="px-3.5 py-2 text-xs font-semibold cursor-pointer"
-              style={{ background: t.accent, color: "#fff", borderRadius: R - 2 }}>{tx("继续 Cherry-pick")}</button>
+              style={{ background: t.accent, color: "#fff" }}>{tx("继续 Cherry-pick")}</button>
           </div>
           <label className="flex items-center gap-2 self-end select-none"
             style={{ cursor: kalReady ? "pointer" : "not-allowed", opacity: kalReady ? 1 : 0.5 }}>
@@ -3201,7 +3224,7 @@ function CherryPickConflictDialog({ commit, target, files, onCancel, onContinue 
         {beforeTarget}<b style={{ color: t.text }}>{target}</b>{afterTarget}
       </span>
       <div className="flex flex-col gap-1 max-h-44 overflow-auto px-3 py-2"
-        style={{ background: t.inputBg, border: `0.5px solid ${t.inputBorder}`, borderRadius: R - 3 }}>
+        style={{ background: t.inputBg, border: `1px solid ${t.inputBorder}`, borderRadius: R - 3 }}>
         {files.map((f) => (
           <span key={f} className="text-[11px] font-mono truncate" style={{ color: t.red }}>{f}</span>
         ))}
@@ -4216,7 +4239,7 @@ function UpdateSettings() {
         <div ref={statusShellRef} className="gk-update-state-shell" aria-live="polite"
           aria-hidden={up.kind === "idle"}
           data-open={up.kind !== "idle" || undefined}
-          style={{ boxShadow: up.kind === "idle" ? "none" : `inset 0 0.5px ${t.border}`,
+          style={{ boxShadow: up.kind === "idle" ? "none" : `inset 0 1px ${t.border}`,
             background: t.dialogBg }}>
           <div ref={statusContentRef} className={up.kind === "idle" ? "" : "px-4 py-3.5"}>
             {up.kind !== "idle" && <div key={up.kind} className="gk-update-state">
@@ -4263,7 +4286,7 @@ function UpdateSettings() {
                   </button>
                 </div>
                 {up.notes && (
-                  <div className="pt-3" style={{ borderTop: `0.5px solid ${t.border}` }}>
+                  <div className="pt-3" style={{ borderTop: `1px solid ${t.border}` }}>
                     <div className="text-[10px] font-semibold mb-1.5" style={{ color: t.textSec }}>{tx("更新内容")}</div>
                     <div className="text-[11px] leading-relaxed whitespace-pre-wrap overflow-auto"
                       style={{ color: t.textMuted, maxHeight: 144 }}>
@@ -4550,8 +4573,8 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
         style={{ ...settingsPageStyle(t), width: "min(960px, calc(100vw - 32px))",
         height: "min(720px, calc(100vh - 32px))",
         background: t.dialogBg,
-        border: `0.5px solid ${t.glassBorder}`, borderRadius: R + 2, boxShadow: t.shadowWindow, overflow: "hidden" }}>
-        <div className="flex-shrink-0 flex items-center gap-2.5 px-4 py-3" style={{ borderBottom: `0.5px solid ${t.border}` }}>
+        border: `1px solid ${t.glassBorder}`, borderRadius: 18, boxShadow: t.shadowWindow, overflow: "hidden" }}>
+        <div className="flex-shrink-0 flex items-center gap-2.5 px-4 py-3" style={{ borderBottom: `1px solid ${t.border}` }}>
           <span id="settings-title" className="gk-heading text-sm font-semibold flex-1" style={{ color: t.text }}>{tx("设置")}</span>
           <select className="gk-settings-category-picker" aria-label={tx("设置分类")} value={section}
             onChange={event => setSection(event.target.value as typeof section)}>
@@ -4657,7 +4680,7 @@ function UpdatesDialog({ rows, busy, onPull, onClose }: {
         <>
           <button {...(busy ? {} : press(onClose))} disabled={busy}
             className="px-3.5 py-2 text-xs font-medium"
-            style={{ color: t.textMuted, borderRadius: R - 2, border: `0.5px solid ${t.inputBorder}`,
+            style={{ color: t.textMuted, borderRadius: R - 2, border: `1px solid ${t.inputBorder}`,
               cursor: busy ? "not-allowed" : "pointer" }}>
             {finished ? tx("完成") : tx("稍后再说")}
           </button>
@@ -4685,7 +4708,7 @@ function UpdatesDialog({ rows, busy, onPull, onClose }: {
           const dirtyBlocked = r.behind.some((b) => b.current && r.dirty && b.ahead === 0);
           return (
             <div key={r.id} className="flex items-start gap-2.5 px-3 py-2.5"
-              style={{ borderRadius: R - 2, border: `0.5px solid ${checked ? t.accent + "66" : t.border}`,
+              style={{ borderRadius: R - 2, border: `1px solid ${checked ? t.accent + "66" : t.border}`,
                 background: checked ? t.accentBg : "transparent", opacity: can || r.error ? 1 : 0.75 }}>
               <button {...(can && !busy ? press(() => toggle(r.id)) : {})}
                 className="flex items-center justify-center flex-shrink-0 mt-0.5"
@@ -4709,7 +4732,7 @@ function UpdatesDialog({ rows, busy, onPull, onClose }: {
                     {r.behind.map((b) => (
                       <span key={b.name} className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono"
                         style={{ borderRadius: R - 4, background: t.inputBg, color: t.textSec,
-                          border: `0.5px solid ${branchColor(b.name)}44` }}>
+                          border: `1px solid ${branchColor(b.name)}44` }}>
                         <GitBranch size={9} style={{ color: branchColor(b.name) }} />
                         {b.name}
                         <span style={{ color: t.accent }}>↓{b.behind}</span>
@@ -4837,10 +4860,10 @@ function ContextMenu({ x, y, items, onClose, closing = false, trigger }: {
         "--gk-menu-enter-y": pos.originY === "bottom" ? "5px" : "-5px",
         background: t.dialogBg,
         backdropFilter: "blur(24px) saturate(180%)", WebkitBackdropFilter: "blur(24px) saturate(180%)",
-        border: `0.5px solid ${t.glassBorder}`, borderRadius: R, boxShadow: t.shadowWindow, padding: 5,
+        border: `1px solid ${t.glassBorder}`, borderRadius: 14, boxShadow: t.shadowWindow, padding: 6,
       } as React.CSSProperties}>
         {items.map((it, i) => it.sep ? (
-          <div key={i} role="separator" style={{ height: "0.5px", background: t.border, margin: "5px 6px" }} />
+          <div key={i} role="separator" style={{ height: "1px", background: t.border, margin: "5px 6px" }} />
         ) : (
           <button key={i} disabled={closing} onClick={() => { onClose("select"); it.onClick(); }}
             className="w-full flex items-center gap-2.5 px-2 py-1.5 text-left cursor-pointer"
@@ -7255,10 +7278,10 @@ export default function App() {
                   zIndex: 60,
                   borderTopLeftRadius: 12,
                   borderBottomLeftRadius: 12,
-                  borderLeft: `0.5px solid ${theme.border}`,
+                  borderLeft: `1px solid ${theme.border}`,
                   boxShadow: theme.isDark ? "-12px 0 34px rgba(0,0,0,0.32)" : "-12px 0 34px rgba(0,0,0,0.10)" } as React.CSSProperties}>
                 <div className="flex-shrink-0 flex items-center gap-1 px-2.5 py-2"
-                  style={{ borderBottom: `0.5px solid ${theme.border}`, ...glassStyle(theme) }}>
+                  style={{ borderBottom: `1px solid ${theme.border}`, ...glassStyle(theme) }}>
                   {fileTrace ? <>
                     <button type="button" data-gk-exit-trace onClick={exitFileTrace} className="gk-detail-icon flex items-center gap-1.5 px-2 py-1 text-xs cursor-pointer" style={{ color: theme.textMuted, borderRadius: R - 3 }}>
                       <ChevronLeft size={14} />{tx("退出追溯")}
@@ -7567,8 +7590,8 @@ export default function App() {
 
           <Toaster position="top-center" theme={effectiveDark ? "dark" : "light"} closeButton
             toastOptions={{ style: { background: theme.glass, backdropFilter: "blur(20px)",
-              border: `0.5px solid ${theme.glassBorder}`, color: theme.text,
-              fontSize: 12, fontFamily: "inherit", borderRadius: R, paddingRight: 36 } }} />
+              border: `1px solid ${theme.glassBorder}`, color: theme.text, boxShadow: theme.shadowEl,
+              fontSize: 12, fontFamily: "inherit", borderRadius: 14, paddingRight: 36 } }} />
 
             {(activeRepoOperation || (repoOperation && repoOperation.path === path && repoOperation.error)) && (
               <div className="gk-repo-operation-layer" style={{
@@ -7646,6 +7669,7 @@ export default function App() {
             onRetry={() => setReloadTick((n) => n + 1)}
             onInitialize={dataReady && !gitAvailable && !errored ? requestInitRepo : undefined}
             windowControls={IS_WINDOWS ? <WindowControls /> : undefined}
+            onOpenSearch={dataReady ? () => setSearchOpen(true) : undefined}
             onCreateBranch={createLaneBranch}
             onCheckout={(branch) => { void requestCheckout(branch); }}
             onCheckoutRemote={remotes.length || view?.trackingBranches?.length ? branch => { void requestCheckout(branch, true); } : undefined}
@@ -7660,7 +7684,20 @@ export default function App() {
             onCreateRequest={remotes.length > 0 && hasHead ? (branch) => { void requestCreatePR(false, branch); } : undefined}
             onDropRequest={remotes.length > 0 && hasHead ? (source, target) => { void requestCreatePR(false, source, target); } : undefined}
             createRequestLabel={tf("创建{0}", term)}
-            drawer={mr.selectedId !== null ? <LanesRequestDrawer onClose={mr.backWorkspace}>{mrDetail}</LanesRequestDrawer> : detailPanel} />
+            drawer={mr.selectedId !== null ? <LanesRequestDrawer onClose={mr.backWorkspace}>{mrDetail}</LanesRequestDrawer> : detailPanel}
+            searchDialog={searchOpen && activeProject && (
+              <CommitSearchDialog key={activeProject.id} commits={commits}
+                ready={dataReady} errored={errored} onClose={() => setSearchOpen(false)}
+                onSelect={(commit) => {
+                  setSearchOpen(false);
+                  if (commit.isStash) {
+                    void openStash({ index: commit.stashIndex ?? 0, hash: commit.fullHash, message: commit.message,
+                      branch: commit.stashBranch ?? "", date: commit.date });
+                    return;
+                  }
+                  openTimelineCommit(commit);
+                }} />
+            )} />
           <MergeRequestPopover theme={theme} snapshot={mr.snapshot} open={mr.listOpen}
             githubAccounts={githubAccounts} githubSelected={githubAccounts.length > 0 && (githubSelected || !mr.enabled)}
             onProvider={setGithubSelected} onOpenGithub={(account, item) => {
@@ -7682,20 +7719,6 @@ export default function App() {
                   repoPath={isReal ? path ?? "" : ""} />
               : null
         ) : null}</DialogPresence>
-
-        {searchOpen && activeProject && (
-          <CommitSearchDialog key={activeProject.id} commits={commits}
-            ready={dataReady} errored={errored} onClose={() => setSearchOpen(false)}
-            onSelect={(commit) => {
-              setSearchOpen(false);
-              if (commit.isStash) {
-                void openStash({ index: commit.stashIndex ?? 0, hash: commit.fullHash, message: commit.message,
-                  branch: commit.stashBranch ?? "", date: commit.date });
-                return;
-              }
-              openTimelineCommit(commit);
-            }} />
-        )}
 
         {settingsOpen && (
           <SettingsDialog identities={identities} setIdentities={setIdentities}
@@ -7785,11 +7808,11 @@ export default function App() {
               <>
                 <button {...press(() => setCheckoutTarget(null))}
                   className="px-3.5 py-2 text-xs font-medium cursor-pointer"
-                  style={{ color: theme.textMuted, borderRadius: R - 2, border: `0.5px solid ${theme.inputBorder}` }}>{tx("取消")}</button>
+                  style={{ color: theme.textMuted, borderRadius: R - 2, border: `1px solid ${theme.inputBorder}` }}>{tx("取消")}</button>
                 {checkoutTarget.dirty && (
                   <button {...press(() => doCheckout(false))}
                     className="px-3.5 py-2 text-xs font-medium cursor-pointer"
-                    style={{ color: theme.textSec, borderRadius: R - 2, background: theme.inputBg, border: `0.5px solid ${theme.inputBorder}` }}>{tx("仍然切换")}</button>
+                    style={{ color: theme.textSec, borderRadius: R - 2, background: theme.inputBg, border: `1px solid ${theme.inputBorder}` }}>{tx("仍然切换")}</button>
                 )}
                 <button {...press(() => doCheckout(checkoutTarget.dirty))}
                   className="px-3.5 py-2 text-xs font-semibold cursor-pointer"

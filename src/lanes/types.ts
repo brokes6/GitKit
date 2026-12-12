@@ -78,6 +78,9 @@ export interface LanesWorkspaceProps {
   onInitialize?: () => void;
   windowControls?: ReactNode;
   refreshing?: boolean;
+  onOpenSearch?: () => void;
+  /** The host's search dialog uses the same branch colors as the workspace. */
+  searchDialog?: ReactNode;
   /** Create without switching; the workspace records the base itself. */
   onCreateBranch: (name: string, base: string) => Promise<void>;
   onCheckout: (branch: string) => void;

@@ -1,7 +1,7 @@
 import { ActionIcon } from "./ActionIcon";
 import { Fragment, memo, useCallback } from "react";
 import type { CSSProperties } from "react";
-import { Check, ChevronRight, CornerDownRight, Ellipsis, GitMerge, FilePenLine, GitBranchPlus, GitPullRequest } from "lucide-react";
+import { AlertCircle, Check, ChevronRight, CornerDownRight, Ellipsis, FolderOpen, GitMerge, FilePenLine, GitBranchPlus, GitPullRequest, RefreshCw } from "lucide-react";
 import { useBranchColor } from "./laneColors";
 import { getLanguage, tf, tx } from "../i18n";
 import { dayKey, dayLabel, parseMerge } from "./commitLabel";
@@ -13,18 +13,26 @@ import type { LaneHandlers, LaneProps, LaneRequest, LaneWorkingFile, Slot } from
 import { relTime } from "./util";
 import "./lane-request.css";
 
-export function StageMessage({ title, detail, action }: { title: string; detail?: string; action?: { label: string; onClick: () => void } }) {
-  return <div className="lk-message">
-    <strong>{title}</strong>
-    {detail && <p>{detail}</p>}
-    {action && <button type="button" className="lk-button" onClick={action.onClick}>{action.label}</button>}
+const stageIcons = { none: FolderOpen, loading: RefreshCw, error: AlertCircle };
+
+export function StageMessage({ status, title, detail, action }: {
+  status: keyof typeof stageIcons; title: string; detail?: string; action?: { label: string; onClick: () => void };
+}) {
+  const Icon = stageIcons[status];
+  return <div className="lk-message" data-status={status}>
+    <div className="lk-state-icon" aria-hidden="true"><Icon size={22} /></div>
+    <div className="lk-message-copy" role={status === "error" ? "alert" : undefined}>
+      <strong>{title}</strong>
+      {detail && <p>{detail}</p>}
+    </div>
+    {action && <button type="button" className="lk-button lk-button-solid" onClick={action.onClick}>{action.label}</button>}
   </div>;
 }
 
 export function EmptyLane({ first, trunk, onCreate }: { first: boolean; trunk: string; onCreate: () => void }) {
-  return <div className="lk-empty-lane">
+  return <div className="lk-empty-lane" data-actionable={first || undefined}>
     {first && <>
-      <GitBranchPlus size={22} aria-hidden="true" />
+      <div className="lk-state-icon" aria-hidden="true"><GitBranchPlus size={20} /></div>
       <p>{tf("从 {0} 开一条新分支", trunk)}<br />{tx("它会出现在最左边")}</p>
       <button type="button" className="lk-button" onClick={onCreate}>{tx("新建分支")}</button>
     </>}

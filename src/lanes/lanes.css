@@ -8,18 +8,21 @@
   --lk-accent: #35b8a7; --lk-amber: #e2a645; --lk-green: #57b97a; --lk-red: #e5534b;
   --lk-wave: color-mix(in srgb, var(--lk-accent) 40%, var(--lk-sec));
   --lk-pixel: var(--lk-sec); --lk-pixel-alpha: 0.26;
-  --lk-shadow: 0 22px 60px -24px rgba(0, 0, 0, 0.85);
-  --lk-card-shadow: 0 10px 22px -14px rgba(0, 0, 0, 0.9);
+  --lk-shadow: 0 24px 64px -24px rgba(0, 0, 0, 0.78), 0 4px 16px -6px rgba(0, 0, 0, 0.42);
+  --lk-card-shadow: 0 1px 0 inset rgba(255, 255, 255, 0.075), 0 16px 36px -18px rgba(0, 0, 0, 0.82), 0 3px 10px -4px rgba(0, 0, 0, 0.45);
+  --lk-card-rest-shadow: 0 1px 0 inset rgba(255, 255, 255, 0.045), 0 8px 22px -18px rgba(0, 0, 0, 0.65);
+  --lk-inset-highlight: inset 0 1px 0 rgb(255 255 255 / 8%);
+  --lk-dock-shadow: 0 1px 0 inset rgba(255, 255, 255, 0.08), 0 22px 54px -20px rgba(0, 0, 0, 0.8), 0 6px 18px -8px rgba(0, 0, 0, 0.48);
 
   /* Derived from the core palette so any app palette stays coherent. */
   --lk-card-deep: color-mix(in srgb, var(--lk-card) 80%, var(--lk-bg));
-  --lk-border-strong: color-mix(in srgb, var(--lk-text) 14%, transparent);
+  --lk-border-strong: color-mix(in srgb, var(--lk-text) 13%, transparent);
   --lk-chip: color-mix(in srgb, var(--lk-text) 6%, transparent);
-  --lk-hover: color-mix(in srgb, var(--lk-text) 5%, transparent);
-  --lk-seg: color-mix(in srgb, var(--lk-text) 5%, var(--lk-card));
-  --lk-seg-hover: color-mix(in srgb, var(--lk-text) 10%, var(--lk-card));
-  --lk-input: color-mix(in srgb, var(--lk-text) 3%, var(--lk-bg));
-  --lk-dock: color-mix(in srgb, var(--lk-card) 96%, var(--lk-bg));
+  --lk-hover: color-mix(in srgb, var(--lk-text) 5.5%, transparent);
+  --lk-seg: color-mix(in srgb, var(--lk-text) 4.5%, transparent);
+  --lk-seg-hover: color-mix(in srgb, var(--lk-text) 8.5%, transparent);
+  --lk-input: color-mix(in srgb, var(--lk-text) 3.5%, var(--lk-bg));
+  --lk-dock: color-mix(in srgb, var(--lk-pop) 92%, var(--lk-card));
   --lk-trunk: var(--lk-muted);
   --lk-primary-bg: var(--lk-text); --lk-primary-fg: var(--lk-bg);
 
@@ -28,21 +31,24 @@
   --lk-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --lk-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
   /* The branch line: header dot, connector and commit rail share one x. */
-  --lk-line: 1.5px; --lk-line-alpha: 0.5;
+  --lk-line: 1.5px; --lk-line-alpha: 0.52;
 
   position: fixed; inset: 0; display: flex; flex-direction: column;
   background: var(--lk-bg); color: var(--lk-text);
-  font-size: 13px; line-height: 1.4; user-select: none; -webkit-user-select: none;
+  font-size: 13px; line-height: 1.45; user-select: none; -webkit-user-select: none;
 }
 .lk-root[data-theme="light"] {
-  --lk-bg: #efeeeb; --lk-card: #fff; --lk-pop: #fff;
+  --lk-bg: #eceae4; --lk-card: #ffffff; --lk-pop: #ffffff;
   --lk-text: #1b1b1c; --lk-sec: #55555b; --lk-muted: #6b6b72;
-  --lk-border: rgba(0, 0, 0, 0.08);
+  --lk-border: rgba(32, 28, 24, 0.085);
   --lk-accent: #148f80; --lk-amber: #b7781c; --lk-green: #2f8f53; --lk-red: #c93c37;
-  --lk-pixel: var(--lk-muted); --lk-pixel-alpha: 0.24;
-  --lk-shadow: 0 22px 60px -26px rgba(0, 0, 0, 0.35);
-  --lk-card-shadow: 0 10px 22px -16px rgba(0, 0, 0, 0.35);
-  --lk-dock: color-mix(in srgb, var(--lk-card) 96%, var(--lk-bg));
+  --lk-pixel: var(--lk-muted); --lk-pixel-alpha: 0.22;
+  --lk-shadow: 0 24px 60px -24px rgba(42, 34, 24, 0.24), 0 4px 16px -6px rgba(42, 34, 24, 0.1);
+  --lk-card-shadow: 0 1px 0 inset rgba(255, 255, 255, 0.9), 0 16px 36px -18px rgba(42, 34, 24, 0.24), 0 2px 6px rgba(42, 34, 24, 0.06);
+  --lk-card-rest-shadow: 0 1px 0 inset rgba(255, 255, 255, 0.8), 0 8px 22px -16px rgba(42, 34, 24, 0.16), 0 1px 2px rgba(42, 34, 24, 0.045);
+  --lk-inset-highlight: inset 0 1px 0 rgb(255 255 255 / 80%);
+  --lk-dock-shadow: 0 1px 0 inset rgba(255, 255, 255, 0.95), 0 22px 54px -22px rgba(42, 34, 24, 0.28), 0 4px 12px -4px rgba(42, 34, 24, 0.1);
+  --lk-dock: color-mix(in srgb, #ffffff 94%, var(--lk-bg));
 }
 .lk-root button { font: inherit; cursor: pointer; }
 /* Merge-request action buttons define foregrounds for primary, secondary and danger states. */
@@ -61,20 +67,59 @@
 /* ── chrome ─────────────────────────────────────────────────────────────── */
 
 .lk-titlebar {
-  position: relative; height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
-  color: var(--lk-muted); font-size: 12px; font-weight: 600; letter-spacing: 0.01em;
+  position: relative; height: 38px; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+  gap: 12px; padding-inline: 84px;
+  color: var(--lk-muted); font-size: var(--gk-text-sm); font-weight: var(--gk-weight-medium); letter-spacing: 0.015em;
 }
-.lk-stage { position: relative; flex: 1; min-height: 0; padding: 0 13px; }
+/* Keep the centered group clear of the native traffic lights and Windows controls. */
+.lk-titlebar[data-window-controls] { padding-inline: 144px; }
+.lk-titlebar-title { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.lk-titlebar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lk-titlebar-refresh {
+  flex: 0 0 5px; height: 5px; border-radius: 50%; background: var(--lk-accent); opacity: 0.65;
+}
+.lk-root .lk-titlebar-search {
+  display: inline-flex; align-items: center; flex: none; gap: 6px; height: 24px; padding: 0 5px 0 8px;
+  border: 1px solid var(--lk-border); border-radius: var(--gk-radius-pill);
+  background: transparent; color: var(--lk-sec); font-size: var(--gk-text-xs); white-space: nowrap;
+}
+.lk-root .lk-titlebar-search:is(:hover, :focus-visible) {
+  background-color: var(--lk-hover); border-color: var(--lk-border-strong); color: var(--lk-text);
+}
+.lk-titlebar-search kbd {
+  padding: 0 4px; border-radius: var(--gk-radius-xs);
+  background: var(--lk-chip); font: inherit; color: var(--lk-muted);
+}
+.lk-stage { position: relative; flex: 1; min-height: 0; padding: 0 14px; }
 /* Dithered pixel field behind the whole window; opaque cards hide it, so it
    shows in the title area, lane gutters and around the dock. */
 .lk-pixels { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .lk-lanes { position: relative; display: flex; height: 100%; }
 .lk-message {
-  position: relative; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  position: relative; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 16px; padding-inline: 16px;
   color: var(--lk-sec); text-align: center; user-select: text;
 }
-.lk-message strong { color: var(--lk-text); font-size: 14px; }
-.lk-message p { max-width: 520px; margin: 0; font-size: 12px; white-space: pre-wrap; }
+.lk-state-icon {
+  display: grid; place-items: center; flex: none; width: 48px; height: 48px;
+  border: 1px solid var(--lk-border); border-radius: 16px;
+  background: color-mix(in srgb, var(--lk-card) 75%, var(--lk-chip));
+  box-shadow: var(--lk-inset-highlight); color: var(--lk-sec);
+}
+.lk-message[data-status="loading"] .lk-state-icon { color: var(--lk-accent); }
+.lk-message[data-status="error"] .lk-state-icon {
+  background: color-mix(in srgb, var(--lk-red) 10%, var(--lk-card));
+  border-color: color-mix(in srgb, var(--lk-red) 20%, var(--lk-border));
+  color: var(--lk-red);
+}
+.lk-message-copy { display: grid; gap: 6px; max-width: 520px; }
+.lk-message strong { color: var(--lk-text); font-size: var(--gk-text-lg); font-weight: var(--gk-weight-strong); }
+.lk-message p { margin: 0; font-size: var(--gk-text-md); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lk-message .lk-button { min-height: 34px; padding-inline: 16px; border-radius: var(--gk-radius-pill); }
+.lk-root .lk-message .lk-button-solid:focus-visible {
+  background-color: var(--lk-primary-bg);
+  box-shadow: 0 0 0 2px var(--lk-bg), 0 0 0 4px var(--lk-accent);
+}
 
 /* The app's detail panel (changes / commit / stash) slides over the lanes. */
 .lk-drawer-host { position: absolute; z-index: 30; top: 44px; right: 20px; bottom: 92px; left: 20px; pointer-events: none; }
@@ -109,63 +154,83 @@
   display: flex; flex-direction: column; padding-bottom: 14px;
 }
 .lk-lane-top {
-  position: relative; z-index: 5; height: 40px; flex-shrink: 0; display: flex; align-items: center;
+  position: relative; z-index: 5; height: 38px; flex-shrink: 0; display: flex; align-items: center;
   cursor: grab; touch-action: none;
 }
 .lk-lanes[data-dragging] .lk-lane-top { cursor: grabbing; }
 .lk-capsule {
-  display: inline-flex; align-items: center; gap: 7px; max-width: 100%; height: 28px; padding: 0 9px 0 4px;
-  border: 1px solid var(--lk-border); border-radius: 999px; background: var(--lk-bg);
-  font-size: 12px; font-weight: 500; color: var(--lk-sec); transition: background 0.15s, color 0.15s;
+  display: inline-flex; align-items: center; gap: 7px; max-width: 100%; height: 28px; padding: 0 10px 0 4px;
+  border: 1px solid color-mix(in srgb, var(--lk-text) 8%, transparent); border-radius: 999px;
+  background: color-mix(in srgb, var(--lk-card) 86%, var(--lk-bg));
+  box-shadow: 0 1px 0 inset color-mix(in srgb, #fff 6%, transparent), 0 2px 6px -4px rgba(0, 0, 0, 0.35);
+  font-size: 12px; font-weight: 550; color: var(--lk-sec);
+  transition: background 0.16s var(--lk-ease-out), color 0.16s var(--lk-ease-out), border-color 0.16s var(--lk-ease-out);
 }
-.lk-capsule:hover, .lk-capsule[aria-expanded="true"] { background: var(--lk-seg-hover); color: var(--lk-text); }
+.lk-capsule:hover, .lk-capsule[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--lk-text) 8%, var(--lk-card));
+  border-color: color-mix(in srgb, var(--lk-text) 14%, transparent);
+  color: var(--lk-text);
+}
 .lk-capsule-index {
   width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0;
   background: var(--lk-chip); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--lk-sec);
 }
 /* The checked-out lane's capsule carries its branch color. */
-.lk-capsule[data-current] { color: var(--lk-text); border-color: color-mix(in srgb, var(--lk-branch) 45%, var(--lk-border)); }
+.lk-capsule[data-current] {
+  color: var(--lk-text);
+  background: color-mix(in srgb, var(--lk-branch) 11%, var(--lk-card));
+  border-color: color-mix(in srgb, var(--lk-branch) 38%, transparent);
+}
 .lk-capsule[data-current] .lk-capsule-index {
   background: color-mix(in srgb, var(--lk-branch) 24%, transparent);
-  color: color-mix(in srgb, var(--lk-branch) 45%, var(--lk-text));
+  color: color-mix(in srgb, var(--lk-branch) 60%, var(--lk-text));
 }
 .lk-capsule-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lk-capsule > svg { flex-shrink: 0; }
+.lk-capsule > svg { flex-shrink: 0; opacity: 0.72; }
 
 /* ── single-branch lane ─────────────────────────────────────────────────── */
 
 .lk-deck { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .lk-lane { --lk-branch: var(--lk-trunk); }
 .lk-card {
-  --lk-lane-surface: color-mix(in srgb, var(--lk-text) 3%, var(--lk-bg));
+  --lk-lane-surface: color-mix(in srgb, var(--lk-text) 3.5%, var(--lk-card));
   position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0;
   contain: layout paint style;
-  border: 1px solid color-mix(in srgb, var(--lk-text) 7%, transparent);
-  border-radius: 14px; overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--lk-text) 8%, transparent);
+  border-radius: 18px; overflow: hidden;
   background: var(--lk-lane-surface);
-  transition: border-color 0.18s, box-shadow 0.18s;
+  box-shadow: var(--lk-card-rest-shadow);
+  transition: border-color 0.2s var(--lk-ease-out), box-shadow 0.2s var(--lk-ease-out), background-color 0.2s var(--lk-ease-out);
 }
 .lk-card[data-focused] {
-  border-color: color-mix(in srgb, var(--lk-branch) 45%, var(--lk-border));
+  border-color: color-mix(in srgb, var(--lk-branch) 42%, var(--lk-border));
 }
-/* The checked-out lane also has a stronger rail and an elevated card. */
+.lk-root[data-theme="dark"] .lk-card:not([data-current], [data-focused], [data-menu-target], [data-drop]):hover {
+  border-color: var(--lk-border-strong);
+}
+/* The checked-out lane also has a stronger rail and an elevated paper-like surface. */
 .lk-card[data-current] {
-  --lk-line-alpha: 0.7;
-  border-color: color-mix(in srgb, var(--lk-branch) 40%, transparent);
-  box-shadow: var(--lk-card-shadow);
+  --lk-lane-surface: color-mix(in srgb, var(--lk-text) 5%, var(--lk-card));
+  --lk-line-alpha: 0.78;
+  border-color: color-mix(in srgb, var(--lk-branch) 38%, transparent);
+  box-shadow: var(--lk-card-shadow), 0 0 0 1px color-mix(in srgb, var(--lk-branch) 12%, transparent);
 }
 
-/* Branch-colored light falls from the top of every card; stronger on the current one. */
+/* Soft branch-tinted ambient wash falls from the top of every card; richer on the current one. */
 .lk-card-head {
-  position: relative; flex-shrink: 0; padding: 11px 12px 10px 18px; cursor: pointer;
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 10%, transparent), transparent);
+  position: relative; flex-shrink: 0; padding: 14px 14px 12px 18px; cursor: pointer;
+  background:
+    radial-gradient(120% 90% at 14% 0%, color-mix(in srgb, var(--lk-branch) 13%, transparent), transparent 68%),
+    linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 7%, transparent), transparent);
 }
 .lk-card[data-current] .lk-card-head {
-  background-image: linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 17%, transparent), transparent);
+  background:
+    radial-gradient(130% 100% at 14% 0%, color-mix(in srgb, var(--lk-branch) 22%, transparent), transparent 72%),
+    linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 11%, transparent), transparent);
 }
 /* The branch line starts at the header dot and runs down into the commit rail. */
 .lk-card-head::before {
-  content: ""; position: absolute; left: calc(22px - var(--lk-line) / 2); top: 31px; bottom: 0; width: var(--lk-line);
+  content: ""; position: absolute; left: calc(22px - var(--lk-line) / 2); top: 34px; bottom: 0; width: var(--lk-line);
   background: var(--lk-branch); opacity: var(--lk-line-alpha); pointer-events: none;
 }
 .lk-card:has(.lk-card-empty) .lk-card-head::before { display: none; }
@@ -176,33 +241,38 @@
 }
 .lk-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--lk-branch); }
 .lk-card-branch .lk-dot { width: 8px; height: 8px; }
-.lk-card[data-current] .lk-card-branch .lk-dot { outline: 2px solid color-mix(in srgb, var(--lk-branch) 35%, transparent); outline-offset: 2px; }
+.lk-card[data-current] .lk-card-branch .lk-dot {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--lk-branch) 24%, transparent);
+}
 .lk-branch-name { display: inline-flex; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; }
 .lk-card-name {
-  font-family: var(--gk-font-heading); font-size: 14px; font-weight: 600; letter-spacing: -0.01em;
+  font-family: var(--gk-font-heading); font-size: 14.5px; font-weight: 600; letter-spacing: -0.015em;
 }
 .lk-branch-prefix, .lk-branch-leaf { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .lk-branch-directory { color: var(--lk-sec); font-weight: 500; }
 .lk-branch-leaf { flex: none; max-width: 100%; direction: rtl; text-align: left; }
-.lk-card-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.lk-card-actions { margin-left: auto; display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.lk-card-actions .lk-icon-button { border-color: transparent; border-radius: 9px; }
+.lk-card-actions .lk-icon-button:hover { background: color-mix(in srgb, var(--lk-text) 8%, transparent); }
 .lk-card-actions .lk-branch-more { border-color: transparent; }
 .lk-card-actions .lk-branch-more[aria-expanded="true"] { background: var(--lk-hover); }
 .lk-card-meta {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 6px; min-height: 18px; margin-top: 6px; padding-left: 16px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 6px; min-height: 20px; margin-top: 7px; padding-left: 16px;
   color: var(--lk-sec); font-size: 12px;
 }
 .lk-card-stat { display: inline-flex; gap: 8px; margin-left: auto; color: var(--lk-muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lk-card-meta > .lk-card-stat:first-child { margin-left: 0; }
 
-.lk-card-body { flex: 1; min-height: 0; overflow: auto; padding: 0 6px 8px; }
-.lk-card-empty { padding: 14px 12px; color: var(--lk-sec); font-size: 12px; }
+.lk-card-body { flex: 1; min-height: 0; overflow: auto; padding: 2px 6px 10px; }
+.lk-card-empty { padding: 16px 14px; color: var(--lk-sec); font-size: 12px; }
 
 .lk-commits { list-style: none; margin: 0; padding: 0 0 4px; }
 .lk-commit {
   display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 18px; align-items: center; gap: 8px;
-  height: 34px; padding: 0 7px; border-radius: 8px; font-size: 12px;
+  height: 36px; padding: 0 8px; border-radius: 10px; font-size: 12.5px;
+  transition: background-color 0.14s var(--lk-ease-out);
   /* Rows scrolled out of view are skipped by layout and paint. */
-  content-visibility: auto; contain-intrinsic-size: auto 34px;
+  content-visibility: auto; contain-intrinsic-size: auto 36px;
 }
 .lk-commit:hover { background: var(--lk-hover); }
 .lk-commit[role="button"] { cursor: pointer; }
@@ -216,58 +286,78 @@
 .lk-rail i {
   position: relative; width: 9px; height: 9px; border-radius: 50%;
   border: var(--lk-line) solid var(--lk-branch); background: var(--lk-lane-surface);
-  transition: background-color 0.15s;
+  transition: background-color 0.15s, transform 0.16s var(--lk-ease-out);
 }
-.lk-commit:hover .lk-rail i { background: color-mix(in srgb, var(--lk-branch) 35%, var(--lk-lane-surface)); }
+.lk-commit:hover .lk-rail i {
+  background: color-mix(in srgb, var(--lk-branch) 38%, var(--lk-lane-surface));
+  transform: scale(1.16);
+}
 /* The branch tip is a solid node. */
-.lk-commit[data-head] .lk-rail i { background: var(--lk-branch); }
+.lk-commit[data-head] .lk-rail i {
+  background: var(--lk-branch);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--lk-branch) 20%, transparent);
+}
 .lk-commit[data-merge] .lk-rail i { border-radius: 2px; transform: rotate(45deg); }
+.lk-commit[data-merge]:hover .lk-rail i { transform: rotate(45deg) scale(1.15); }
 .lk-commit-msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lk-commit-meta, .lk-fork code { color: var(--lk-sec); font-size: 11px; font-family: var(--lk-mono); }
 .lk-commit-hash {
   color: var(--lk-muted); font: 11px var(--lk-mono); letter-spacing: -0.01em; font-variant-numeric: tabular-nums;
-  transition: color 0.15s;
+  opacity: 0.78; transition: color 0.15s, opacity 0.15s;
 }
-.lk-commit:hover .lk-commit-hash { color: var(--lk-sec); }
+.lk-commit:hover .lk-commit-hash { color: var(--lk-sec); opacity: 1; }
 /* One date heading per day; the branch line runs straight through it. */
 .lk-commit-day {
   display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: end; gap: 8px;
-  height: 28px; padding: 0 7px 5px; color: var(--lk-muted); font-size: 11px; font-weight: 600;
+  height: 30px; padding: 0 8px 6px; color: var(--lk-muted); font-size: 11px; font-weight: 550;
   letter-spacing: 0.01em; font-variant-numeric: tabular-nums;
 }
-.lk-commit-day .lk-rail { height: calc(100% + 5px); align-self: stretch; margin-bottom: -5px; }
+.lk-commit-day .lk-rail { height: calc(100% + 6px); align-self: stretch; margin-bottom: -6px; }
 .lk-avatar {
   width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center;
-  color: #fff; font-size: 9px; font-weight: 650; letter-spacing: -0.02em;
+  color: #fff; font-size: 9px; font-weight: 600; letter-spacing: -0.02em;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--lk-lane-surface) 85%, transparent);
 }
-.lk-commit-more { padding: 7px 33px; color: var(--lk-sec); font-size: 12px; }
+.lk-commit-more { padding: 7px 34px; color: var(--lk-sec); font-size: 12px; }
 
 .lk-working {
-  margin: 2px 2px 6px; padding: 5px;
-  border: 1px dashed color-mix(in srgb, var(--lk-amber) 36%, transparent); border-radius: 9px;
-  background: color-mix(in srgb, var(--lk-amber) 5%, transparent);
+  position: relative; margin: 2px 3px 8px; padding: 8px 8px 6px 11px;
+  border: 1px solid color-mix(in srgb, var(--lk-amber) 24%, var(--lk-border)); border-radius: 12px;
+  background: color-mix(in srgb, var(--lk-amber) 6%, var(--lk-card));
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--lk-amber) 72%, transparent);
 }
-.lk-working-head { display: flex; align-items: center; gap: 6px; padding: 2px 4px 4px; font-size: 12px; }
+.lk-working-head { display: flex; align-items: center; gap: 6px; padding: 1px 2px 6px; font-size: 12px; font-weight: 550; }
 .lk-working-head > svg { color: var(--lk-amber); flex-shrink: 0; }
-.lk-working-head > button { margin-left: auto; flex-shrink: 0; }
+.lk-working-head > button {
+  margin-left: auto; flex-shrink: 0;
+  background: color-mix(in srgb, var(--lk-amber) 14%, transparent);
+  border-color: color-mix(in srgb, var(--lk-amber) 28%, transparent);
+  color: color-mix(in srgb, var(--lk-amber) 72%, var(--lk-text));
+  font-weight: 600;
+}
+.lk-working-head > button:hover {
+  background: color-mix(in srgb, var(--lk-amber) 22%, transparent);
+  color: var(--lk-text);
+}
 .lk-working-files { list-style: none; margin: 0; padding: 0; }
 .lk-working-file {
-  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 24px; padding: 2px 4px;
-  border: 0; border-radius: 5px; background: transparent; text-align: left;
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px; padding: 2px 5px;
+  border: 0; border-radius: 7px; background: transparent; text-align: left;
+  transition: background-color 0.14s var(--lk-ease-out);
 }
 .lk-working-file:hover { background: var(--lk-hover); }
-.lk-working-status { flex: 0 0 14px; color: var(--lk-amber); text-align: center; font: 11px ui-monospace, monospace; }
+.lk-working-status { flex: 0 0 14px; color: var(--lk-amber); text-align: center; font: 600 11px ui-monospace, monospace; }
 .lk-working-status[data-status="added"] { color: var(--lk-green); }
 .lk-working-status[data-status="deleted"], .lk-working-status[data-status="conflicted"] { color: var(--lk-red); }
 .lk-working-name, .lk-working-directory { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lk-working-name { flex-shrink: 1; font-size: 12px; }
 .lk-working-directory { direction: rtl; text-align: left; flex-shrink: 2; color: var(--lk-sec); font-size: 11px; }
 .lk-working-staged { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; flex-shrink: 0; color: var(--lk-green); font-size: 11px; }
-.lk-working-file.lk-working-more { padding-left: 24px; color: var(--lk-sec); font-size: 12px; }
+.lk-working-file.lk-working-more { padding-left: 25px; color: var(--lk-sec); font-size: 12px; }
 
 .lk-fork {
-  display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0 4px;
-  padding: 8px 4px 8px 5.5px; border-top: 1px solid var(--lk-border); color: var(--lk-sec); font-size: 12px;
+  display: flex; align-items: center; gap: 6px; min-width: 0; margin: 2px 6px 0;
+  padding: 9px 4px 8px 6.5px; border-top: 1px solid var(--lk-border); color: var(--lk-sec); font-size: 12px;
 }
 .lk-fork > svg, .lk-fork > code { flex-shrink: 0; }
 /* Sits on the branch line's x: where this branch came from. */
@@ -277,30 +367,52 @@
 .lk-fork-note { margin-left: auto; flex-shrink: 0; color: var(--lk-sec); font-size: 11px; }
 
 .lk-tag {
-  display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px; flex-shrink: 0;
-  border-radius: 6px; background: var(--lk-chip); color: var(--lk-sec); font-size: 11px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 7px; flex-shrink: 0;
+  border-radius: 999px; background: var(--lk-chip); color: var(--lk-sec); font-size: 11px; font-weight: 550;
   font-variant-numeric: tabular-nums;
 }
-.lk-tag-ahead { background: color-mix(in srgb, var(--lk-branch) 16%, transparent); color: color-mix(in srgb, var(--lk-branch) 50%, var(--lk-text)); }
-.lk-tag-current { background: color-mix(in srgb, var(--lk-accent) 18%, transparent); color: var(--lk-accent); }
-.lk-tag-warn { background: color-mix(in srgb, var(--lk-amber) 16%, transparent); color: var(--lk-amber); }
-.lk-tag-ok { background: color-mix(in srgb, var(--lk-green) 14%, transparent); color: var(--lk-green); }
+.lk-tag-ahead { background: color-mix(in srgb, var(--lk-branch) 14%, transparent); color: color-mix(in srgb, var(--lk-branch) 55%, var(--lk-text)); }
+.lk-tag-current { background: color-mix(in srgb, var(--lk-accent) 16%, transparent); color: var(--lk-accent); }
+.lk-tag-warn { background: color-mix(in srgb, var(--lk-amber) 14%, transparent); color: var(--lk-amber); }
+.lk-tag-ok { background: color-mix(in srgb, var(--lk-green) 13%, transparent); color: var(--lk-green); }
 
 .lk-icon-button, .lk-chip-button {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 26px;
-  border: 1px solid var(--lk-border); border-radius: 8px; background: transparent;
-  color: var(--lk-sec); font-size: 12px; font-weight: 500; transition: background 0.15s, color 0.15s;
+  border: 1px solid var(--lk-border); border-radius: 9px; background: transparent;
+  color: var(--lk-sec); font-size: 12px; font-weight: 550; transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .lk-icon-button { width: 26px; }
-.lk-chip-button { padding: 0 9px; }
+.lk-chip-button { padding: 0 10px; border-radius: 999px; }
 .lk-icon-button:hover, .lk-chip-button:hover { background: var(--lk-hover); color: var(--lk-text); }
 
 .lk-empty-lane {
-  width: 100%; min-width: 0; margin: 40px 0 16px; border: 1px dashed var(--lk-border); border-radius: 14px;
+  --lk-empty-surface: color-mix(in srgb, var(--lk-card) 35%, transparent);
+  --lk-empty-hover: color-mix(in srgb, var(--lk-card) 62%, transparent);
+  width: 100%; min-width: 0; margin: 38px 0 14px; border: 1px dashed color-mix(in srgb, var(--lk-text) 12%, transparent);
+  border-radius: var(--gk-radius-lg); background-color: var(--lk-empty-surface);
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
   color: var(--lk-muted); text-align: center;
 }
-.lk-empty-lane p { margin: 0; font-size: 13px; line-height: 1.6; }
+.lk-empty-lane[data-actionable]:is(:hover, :focus-within) {
+  background-color: var(--lk-empty-hover); border-color: color-mix(in srgb, var(--lk-text) 17%, transparent);
+}
+.lk-empty-lane .lk-state-icon { width: 40px; height: 40px; border-radius: var(--gk-radius-md); color: var(--lk-muted); }
+.lk-empty-lane p { margin: 0; padding-inline: 12px; font-size: var(--gk-text-md); line-height: 1.6; overflow-wrap: anywhere; }
+.lk-empty-lane .lk-button { min-height: 32px; border-radius: var(--gk-radius-sm); box-shadow: var(--lk-inset-highlight); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .lk-titlebar-refresh { animation: lk-refresh-breathe 2.4s ease-in-out infinite; }
+  .lk-message[data-status="loading"] .lk-state-icon svg { animation: lk-message-spin 1.6s linear infinite; }
+  .lk-root .lk-titlebar-search, .lk-empty-lane, .lk-empty-lane .lk-button, .lk-message .lk-button {
+    transition: background-color 160ms var(--gk-ease-out), border-color 160ms var(--gk-ease-out),
+      color 160ms var(--gk-ease-out), opacity 160ms var(--gk-ease-out);
+  }
+}
+@keyframes lk-refresh-breathe { 50% { opacity: 0.35; } }
+@keyframes lk-message-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .lk-root[data-theme="dark"] .lk-card { transition: none; }
+}
 
 /* ── buttons & inputs ───────────────────────────────────────────────────── */
 
@@ -324,58 +436,82 @@
 .lk-dock-wrap { position: relative; z-index: 20; flex-shrink: 0; display: flex; justify-content: center; padding: 0 20px 16px; }
 .lk-dock-wrap[data-more-open] { z-index: 31; }
 .lk-dock {
-  display: flex; align-items: stretch; gap: 6px; max-width: 100%; height: 62px; padding: 6px;
+  display: flex; align-items: stretch; gap: 4px; max-width: 100%; height: 60px; padding: 6px;
   flex-shrink: 0;
   border: 1px solid var(--lk-border-strong); border-radius: 24px;
-  background: var(--lk-dock); box-shadow: var(--lk-shadow);
+  background: var(--lk-dock); box-shadow: var(--lk-dock-shadow);
   /* No backdrop-filter: blurring the animated pixel field re-rasterises every frame. */
 }
 .lk-seg-wrap { position: relative; display: flex; min-width: 0; }
 .lk-seg {
+  position: relative;
   display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; max-width: 230px; padding: 0 12px 0 14px;
-  border: 0; border-radius: 18px; background: var(--lk-seg); text-align: left; transition: background 0.15s;
+  border: 0; border-radius: 18px; background: transparent; text-align: left;
+  transition: background-color 0.16s var(--lk-ease-out);
 }
-.lk-seg-repo .lk-seg { padding-left: 7px; }
+.lk-dock > .lk-seg-wrap + .lk-seg-wrap > .lk-seg::before {
+  content: ""; position: absolute; left: -2.5px; top: 12px; bottom: 12px; width: 1px;
+  background: color-mix(in srgb, var(--lk-text) 9%, transparent);
+  pointer-events: none; transition: opacity 0.15s;
+}
+.lk-dock > .lk-seg-wrap:is(:hover, :has(> .lk-seg[data-open])) > .lk-seg::before,
+.lk-dock > .lk-seg-wrap:is(:hover, :has(> .lk-seg[data-open])) + .lk-seg-wrap > .lk-seg::before { opacity: 0; }
+.lk-seg-repo .lk-seg { padding-left: 6px; }
 button.lk-seg:hover, .lk-seg[data-open] { background: var(--lk-seg-hover); }
 .lk-seg-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
-.lk-seg-label { color: var(--lk-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lk-seg-label { color: var(--lk-muted); font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lk-seg-label em { font-style: normal; }
 .lk-seg-value {
-  display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 14px; font-weight: 650;
+  display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13.5px; font-weight: 600;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .lk-seg-branch { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
 .lk-seg-branch > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .lk-seg-changes[data-dirty] { color: var(--lk-amber); }
-.lk-seg-chevron { flex-shrink: 0; color: var(--lk-muted); }
+.lk-seg-chevron { flex-shrink: 0; color: var(--lk-muted); opacity: 0.72; }
 .lk-repo-icon {
-  width: 36px; height: 36px; border-radius: 12px; flex-shrink: 0; display: grid; place-items: center;
-  background: color-mix(in srgb, var(--lk-accent) 82%, #000); color: #fff;
+  width: 36px; height: 36px; border-radius: 14px; flex-shrink: 0; display: grid; place-items: center;
+  background: linear-gradient(155deg, color-mix(in srgb, var(--lk-accent) 92%, #fff), color-mix(in srgb, var(--lk-accent) 78%, #000));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 10px -4px color-mix(in srgb, var(--lk-accent) 55%, transparent);
+  color: #fff;
 }
 .lk-sync { display: inline-flex; align-items: center; gap: 1px; color: var(--lk-amber); font-size: 12px; font-weight: 600; }
-.lk-dock-tools { display: flex; align-items: center; gap: 5px; padding: 0 2px; }
+.lk-dock-tools {
+  display: flex; align-items: center; gap: 3px;
+  margin-left: 2px; padding: 0 6px 0 8px;
+  background: linear-gradient(
+    to bottom,
+    transparent 12px,
+    color-mix(in srgb, var(--lk-text) 9%, transparent) 12px,
+    color-mix(in srgb, var(--lk-text) 9%, transparent) calc(100% - 12px),
+    transparent calc(100% - 12px)
+  ) left center / 1px 100% no-repeat;
+}
 .lk-round {
-  position: relative; width: 42px; height: 42px; border: 0; border-radius: 14px; display: grid; place-items: center;
-  background: var(--lk-seg); color: var(--lk-sec) !important; transition: background 0.15s, color 0.15s;
+  position: relative; width: 38px; height: 38px; border: 0; border-radius: 13px; display: grid; place-items: center;
+  background: transparent; color: var(--lk-sec) !important;
+  transition: background-color 0.16s var(--lk-ease-out), color 0.16s var(--lk-ease-out);
 }
 .lk-round:hover:not(:disabled), .lk-round[data-active] { background: var(--lk-seg-hover); color: var(--lk-text) !important; }
 .lk-round[data-busy] { opacity: 1 !important; color: var(--lk-accent) !important; }
 .lk-round-badge {
-  position: absolute; top: 2px; right: 2px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px;
+  position: absolute; top: 1px; right: 1px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px;
   display: grid; place-items: center; background: var(--lk-primary-bg); color: var(--lk-primary-fg);
   box-shadow: 0 0 0 2px var(--lk-dock);
-  font-size: 11px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+  font-size: 10.5px; font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums;
 }
 .lk-spin { animation: lk-spin 0.9s linear infinite; }
 @keyframes lk-spin { to { transform: rotate(360deg); } }
 .lk-primary-wrap { position: relative; display: flex; }
 .lk-primary {
-  display: flex; align-items: center; gap: 10px; padding: 0 20px; border: 0; border-radius: 18px;
-  background: var(--lk-primary-bg); color: var(--lk-primary-fg) !important; font-size: 14px; font-weight: 650;
-  transition: transform 0.15s, opacity 0.15s; white-space: nowrap;
+  display: flex; align-items: center; gap: 8px; padding: 0 18px; border: 0; border-radius: 18px;
+  background: var(--lk-primary-bg); color: var(--lk-primary-fg) !important; font-size: 13.5px; font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 12px -4px rgba(0, 0, 0, 0.28);
+  transition: transform 0.15s var(--lk-ease-out), opacity 0.15s var(--lk-ease-out), box-shadow 0.15s var(--lk-ease-out);
+  white-space: nowrap;
 }
-.lk-primary:hover:not(:disabled) { opacity: 0.92; }
-.lk-primary:active:not(:disabled) { transform: scale(0.98); }
+.lk-primary:hover:not(:disabled) { opacity: 0.93; }
+.lk-primary:active:not(:disabled) { transform: scale(0.975); }
 
 @media (prefers-reduced-motion: reduce) {
   .lk-root * { animation-duration: 1ms !important; transition-duration: 1ms !important; }
@@ -386,7 +522,8 @@ button.lk-seg:hover, .lk-seg[data-open] { background: var(--lk-seg-hover); }
 .lk-drawer-host .lk-request-drawer {
   position: absolute; inset: 0 0 0 auto; width: min(1120px, 100%);
   display: flex; flex-direction: column; overflow: hidden;
-  border: 1px solid var(--lk-border-strong); border-radius: 18px; box-shadow: var(--lk-shadow);
+  border: 1px solid var(--lk-border-strong); border-radius: var(--gk-radius-lg);
+  box-shadow: var(--lk-shadow), 0 1px 0 inset color-mix(in srgb, #fff 8%, transparent);
   background: var(--lk-card);
 }
 .lk-drawer-host .lk-request-drawer > * { flex: 1; min-height: 0; }
@@ -491,14 +628,15 @@ button.lk-seg:hover, .lk-seg[data-open] { background: var(--lk-seg-hover); }
 [data-action="request"], [data-action="push"] { --lk-action-color: var(--lk-amber); }
 .lk-card-actions [data-action]:is(:hover,:focus-visible), .lk-round[data-action]:is(:hover,:focus-visible):not(:disabled) {
   color: var(--lk-action-color, var(--lk-accent)) !important;
-  background: color-mix(in srgb, currentColor 10%, var(--lk-lane-surface, var(--lk-seg)));
+  background: color-mix(in srgb, currentColor 11%, transparent);
 }
 .lk-card-actions [data-hint]::after, .lk-round[data-hint]::after {
   content: attr(data-hint); position: absolute; z-index: 5; pointer-events: none;
-  width: max-content; max-width: 190px; padding: 6px 9px; border-radius: 7px;
-  border: 1px solid var(--lk-border); color: var(--lk-text); background: var(--lk-bg);
-  font-size: 11px; line-height: 1.4; font-weight: 500; white-space: normal; overflow-wrap: anywhere;
-  visibility: hidden; opacity: 0; transition: opacity 120ms ease;
+  width: max-content; max-width: 190px; padding: 6px 10px; border-radius: 9px;
+  border: 1px solid var(--lk-border-strong); color: var(--lk-text); background: var(--lk-pop);
+  box-shadow: 0 10px 26px -12px rgba(0, 0, 0, 0.42);
+  font-size: 11px; line-height: 1.45; font-weight: 500; white-space: normal; overflow-wrap: anywhere;
+  visibility: hidden; opacity: 0; transition: opacity 140ms var(--lk-ease-out);
 }
 .lk-card-actions [data-hint]::after { top: calc(100% + 4px); right: 0; }
 .lk-round[data-hint]::after { bottom: calc(100% + 9px); left: 50%; transform: translateX(-50%); }
@@ -523,21 +661,43 @@ button.lk-seg:hover, .lk-seg[data-open] { background: var(--lk-seg-hover); }
 }
 .lk-round[data-action="push"]::after { white-space: pre-line; max-width: min(320px, 44vw); }
 
-/* ── light: cards are paper on the warm ground, lifted by shadow ── */
+/* ── light: cards are warm paper sheets on a softly recessed desk ── */
+.lk-root[data-theme="light"] .lk-capsule {
+  background: color-mix(in srgb, #ffffff 88%, var(--lk-bg));
+  border-color: color-mix(in srgb, var(--lk-text) 9%, transparent);
+  box-shadow: 0 1px 0 inset rgba(255, 255, 255, 0.9), 0 2px 8px -4px rgba(42, 34, 24, 0.16);
+}
+.lk-root[data-theme="light"] .lk-capsule[data-current] {
+  background: color-mix(in srgb, var(--lk-branch) 9%, #ffffff);
+  border-color: color-mix(in srgb, var(--lk-branch) 36%, transparent);
+}
 .lk-root[data-theme="light"] .lk-card {
   --lk-lane-surface: var(--lk-card);
-  border-color: color-mix(in srgb, var(--lk-text) 7%, transparent);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 20px -14px rgba(0, 0, 0, 0.22);
+  border-color: color-mix(in srgb, var(--lk-text) 8%, transparent);
+  box-shadow: var(--lk-card-rest-shadow);
 }
 .lk-root[data-theme="light"] .lk-card[data-current] {
-  border-color: color-mix(in srgb, var(--lk-branch) 45%, transparent);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 14px 30px -16px color-mix(in srgb, var(--lk-branch) 45%, rgba(0, 0, 0, 0.4));
+  --lk-lane-surface: #ffffff;
+  border-color: color-mix(in srgb, var(--lk-branch) 40%, transparent);
+  box-shadow: var(--lk-card-shadow), 0 14px 32px -18px color-mix(in srgb, var(--lk-branch) 34%, transparent);
 }
 .lk-root[data-theme="light"] .lk-card-head {
-  background-image: linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 8%, transparent), transparent);
+  background:
+    radial-gradient(120% 90% at 14% 0%, color-mix(in srgb, var(--lk-branch) 10%, transparent), transparent 68%),
+    linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 5%, transparent), transparent);
 }
 .lk-root[data-theme="light"] .lk-card[data-current] .lk-card-head {
-  background-image: linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 13%, transparent), transparent);
+  background:
+    radial-gradient(130% 100% at 14% 0%, color-mix(in srgb, var(--lk-branch) 16%, transparent), transparent 72%),
+    linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 8%, transparent), transparent);
+}
+.lk-root[data-theme="light"] .lk-working {
+  background: color-mix(in srgb, var(--lk-amber) 7%, #fffdf8);
+  border-color: color-mix(in srgb, var(--lk-amber) 24%, transparent);
+}
+.lk-root[data-theme="light"] .lk-empty-lane {
+  --lk-empty-surface: color-mix(in srgb, #ffffff 48%, transparent);
+  --lk-empty-hover: color-mix(in srgb, #ffffff 70%, transparent);
 }
 
 /* ── success moment: a surge runs down the branch line ──

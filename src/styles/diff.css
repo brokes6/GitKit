@@ -27,18 +27,19 @@
 .gk-diff-bar {
   flex: none;
   gap: 8px;
-  padding: 0 10px;
-  height: 39px;
+  padding: 0 12px;
+  height: 42px;
   min-width: 0;
+  background: color-mix(in srgb, var(--diff-text) 2%, var(--diff-bg));
   border-bottom: 1px solid var(--diff-rule);
 }
 
 .gk-diff-status {
   flex: none;
-  padding: 1px 4px;
-  background: color-mix(in srgb, currentColor 10%, transparent);
-  border-radius: 4px;
-  font: 650 11px / 17px var(--diff-mono);
+  padding: 1px 6px;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  border-radius: var(--gk-radius-xs);
+  font: 600 11px / 17px var(--diff-mono);
 }
 
 .gk-diff-path {
@@ -84,13 +85,14 @@
 .gk-diff-trace,
 .gk-diff-file-select {
   justify-content: center;
-  height: 27px;
-  border-radius: 6px;
+  height: 28px;
+  border-radius: 8px;
   color: var(--diff-sec);
   cursor: pointer;
+  transition: background-color 140ms var(--gk-ease-out), color 140ms var(--gk-ease-out);
 }
 
-.gk-diff-icon { width: 26px; }
+.gk-diff-icon { width: 28px; }
 .gk-diff-icon:disabled { color: var(--diff-muted); opacity: .42; cursor: default; }
 .gk-diff-icon:hover:enabled,
 .gk-diff-file-select:hover,
@@ -99,9 +101,9 @@
 .gk-diff-file-select,
 .gk-diff-trace {
   gap: 5px;
-  padding: 0 7px;
+  padding: 0 8px;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--gk-text-sm);
 }
 
 .gk-diff-file-select { position: relative; font-variant-numeric: tabular-nums; }
@@ -109,24 +111,25 @@
 
 .gk-diff-layout {
   gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
+  padding: 3px;
+  border-radius: var(--gk-radius-sm);
   background: var(--diff-chip);
 }
 
 .gk-diff-layout button {
-  padding: 2px 9px;
-  border-radius: 5px;
+  padding: 2px 10px;
+  border-radius: 7px;
   color: var(--diff-sec);
-  font-size: 12px;
+  font-size: var(--gk-text-sm);
   line-height: 19px;
   cursor: pointer;
+  transition: background-color 140ms var(--gk-ease-out), color 140ms var(--gk-ease-out);
 }
 
 .gk-diff-layout button[aria-pressed="true"] {
   color: var(--diff-text);
   background: var(--diff-bg);
-  box-shadow: 0 0 0 1px var(--diff-rule), 0 1px 3px #0001;
+  box-shadow: 0 1px 0 inset color-mix(in srgb, #fff 14%, transparent), 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 
 .gk-diff-surface button:focus-visible,
@@ -218,14 +221,15 @@
 }
 
 .gk-code-row:is([data-kind="hunk"], [data-kind="meta"]) {
-  background: color-mix(in srgb, var(--diff-sec) 5%, var(--diff-bg));
+  background: color-mix(in srgb, var(--diff-sec) 6%, var(--diff-bg));
   color: var(--diff-sec);
   font-size: 11px;
+  border-block: 1px solid color-mix(in srgb, var(--diff-rule) 60%, transparent);
 }
 .gk-diff-hunk-text {
   grid-column: 1 / -1;
   display: block;
-  padding: 3px 10px;
+  padding: 4px 12px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;

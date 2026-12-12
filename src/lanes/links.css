@@ -19,7 +19,7 @@
 .lk-link[data-traced] { --lk-trace-motion: 200ms var(--lk-ease); }
 .lk-link-route, .lk-link-leader { opacity: 0; transition: opacity var(--lk-trace-motion); }
 .lk-link-route[data-traced] { opacity: 1; }
-.lk-link-ends { opacity: 0.55; transition: opacity var(--lk-trace-motion), stroke-width var(--lk-trace-motion); }
+.lk-link-ends { opacity: 0.42; transition: opacity var(--lk-trace-motion), stroke-width var(--lk-trace-motion); }
 .lk-link-ends[data-traced] { opacity: 1; stroke-width: 2px; }
 .lk-link-leader { stroke-width: 1px; stroke-dasharray: 2 3; }
 .lk-link-ends[data-traced] .lk-link-leader { opacity: 0.72; }
@@ -27,7 +27,7 @@
 .lk-card [data-link-traced]:not([aria-expanded="true"]) {
   background-color: color-mix(in srgb, var(--lk-branch) 10%, var(--lk-lane-surface));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lk-branch) 48%, transparent);
-  border-radius: 6px;
+  border-radius: var(--gk-radius-sm, 10px);
 }
 .lk-link-end[data-side="left"] .lk-link-stub { transform: scaleX(-1); }
 .lk-link-end[data-side="top"] .lk-link-stub { transform: rotate(-90deg); }
@@ -35,7 +35,11 @@
   stroke-width: 2px; stroke-dasharray: 1; stroke-dashoffset: -1;
   transition: stroke-dashoffset var(--lk-trace-motion);
 }
-.lk-link-route[data-traced] .lk-link-line { stroke-dashoffset: 0; }
+.lk-link-route[data-traced] .lk-link-line {
+  stroke: color-mix(in srgb, var(--lk-link-color, var(--lk-muted)) 88%, var(--lk-text));
+  stroke-dashoffset: 0;
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--lk-link-color, var(--lk-muted)) 40%, transparent));
+}
 
 .lk-link-chevron,
 .lk-link-end[data-clipped="up"] circle,

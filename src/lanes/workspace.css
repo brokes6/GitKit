@@ -27,14 +27,14 @@
 .lk-workspace-location :is(span, bdi) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .lk-workspace-location bdi { max-width: 18ch; font-family: var(--lk-mono); font-size: 11px; }
 .lk-workspace-location svg { flex: none; }
-.lk-workspace-tabs { display: flex; align-items: center; flex-shrink: 0; gap: 3px; padding: 3px; border-radius: 10px; background: var(--lk-chip); }
+.lk-workspace-tabs { display: flex; align-items: center; flex-shrink: 0; gap: 3px; padding: 3px; border-radius: var(--gk-radius-sm); background: var(--lk-chip); }
 .lk-drawer-host .lk-workspace-tabs button {
-  display: inline-flex; align-items: center; gap: 6px; padding: 0 9px; color: var(--lk-sec); font-size: 12px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 7px !important; color: var(--lk-sec); font-size: var(--gk-text-sm); font-weight: 600;
 }
 .lk-drawer-host .gk-detail-panel[data-workspace] > div:first-child .lk-workspace-tabs button[aria-selected="true"] {
   background: var(--lk-card) !important;
   color: var(--lk-text) !important;
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--lk-text) 14%, transparent);
+  box-shadow: 0 1px 0 inset color-mix(in srgb, #fff 14%, transparent), 0 1px 4px color-mix(in srgb, var(--lk-text) 14%, transparent);
 }
 .lk-workspace-tab-count { color: var(--lk-sec); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
 
@@ -84,7 +84,7 @@
   color: var(--lk-sec); font-size: 11px;
 }
 .lk-work-reset:hover:enabled { background: var(--lk-hover); }
-.lk-work-file { display: flex; align-items: center; border-radius: 8px; }
+.lk-work-file { display: flex; align-items: center; border-radius: var(--gk-radius-sm); transition: background-color 140ms var(--gk-ease-out); }
 .lk-work-file:hover, .lk-work-file:focus-within { background: var(--lk-hover); }
 .lk-work-file[data-lk-selected] { background: var(--lk-drawer-selection); }
 .lk-work-file-select { flex: 1; min-width: 0; }
@@ -103,24 +103,31 @@
 }
 .lk-work-sidebar button[data-lk-destructive]:hover:enabled { color: var(--lk-red); }
 
-.lk-work-composer { flex: none; display: grid; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--lk-drawer-rule); background: var(--lk-card); }
+.lk-work-composer { flex: none; display: grid; gap: 9px; padding: 14px; border-top: 1px solid var(--lk-drawer-rule); background: var(--lk-card); }
 .lk-work-composer-heading, .lk-work-author { display: flex; align-items: center; gap: 7px; }
 .lk-work-composer-heading { justify-content: space-between; }
 .lk-work-composer textarea, .lk-work-draft textarea {
-  width: 100%; min-height: 52px; padding: 7px 10px; resize: none; border: 1px solid var(--lk-border-strong);
-  border-radius: 8px; background: var(--lk-card); color: var(--lk-text); font: inherit; font-size: 13px; line-height: 1.45;
+  width: 100%; min-height: 56px; padding: 9px 11px; resize: none; border: 1px solid var(--lk-border-strong);
+  border-radius: var(--gk-radius-sm); background: var(--lk-input); color: var(--lk-text); font: inherit; font-size: var(--gk-text-md); line-height: 1.5;
+  transition: border-color 150ms var(--gk-ease-out), background-color 150ms var(--gk-ease-out);
   user-select: text; -webkit-user-select: text;
 }
-.lk-work-composer textarea::placeholder, .lk-work-draft textarea::placeholder { color: var(--lk-sec); }
-.lk-work-author, .lk-work-hint { margin: 0; color: var(--lk-sec); font-size: 11px; line-height: 1.45; }
+.lk-work-composer textarea:focus, .lk-work-draft textarea:focus {
+  border-color: color-mix(in srgb, var(--lk-text) 24%, transparent);
+  background: var(--lk-card);
+}
+.lk-work-composer textarea::placeholder, .lk-work-draft textarea::placeholder { color: var(--lk-muted); }
+.lk-work-author, .lk-work-hint { margin: 0; color: var(--lk-sec); font-size: var(--gk-text-xs); line-height: 1.45; }
 .lk-work-author { min-width: 0; }
 .lk-work-author select {
-  flex: 1; min-width: 0; padding: 3px 5px; border-radius: 5px; font-size: 12px; color: var(--lk-text);
+  flex: 1; min-width: 0; padding: 4px 7px; border-radius: var(--gk-radius-xs); font-size: var(--gk-text-sm); color: var(--lk-text);
   text-overflow: ellipsis; background: var(--lk-chip);
 }
 .lk-work-composer .lk-work-submit {
-  display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 4px 10px;
-  color: var(--lk-primary-fg); background: var(--lk-primary-bg); font-size: 13px; font-weight: 650;
+  display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 5px 12px;
+  border-radius: var(--gk-radius-sm) !important;
+  color: var(--lk-primary-fg); background: var(--lk-primary-bg); font-size: var(--gk-text-md); font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 12px -5px rgba(0, 0, 0, 0.25);
 }
 .lk-work-submit svg { flex: none; }
 .lk-work-submit span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

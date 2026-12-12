@@ -30,7 +30,7 @@
   box-sizing: border-box;
   border: 1px solid var(--lk-border-strong);
   background: var(--lk-pop);
-  box-shadow: var(--lk-shadow);
+  box-shadow: var(--lk-shadow), 0 1px 0 inset color-mix(in srgb, #fff 8%, transparent);
   opacity: 0;
 }
 .lk-dock[data-panel-open]::before { opacity: 1; }
@@ -44,8 +44,8 @@
   height: var(--lk-control-height, 0px);
   transform: translate(var(--lk-control-x, 0px), -50%);
   border-radius: var(--lk-control-radius, 18px);
-  background: color-mix(in srgb, var(--lk-text) 5%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lk-text) 12%, transparent);
+  background: color-mix(in srgb, var(--lk-text) 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lk-text) 10%, transparent);
   opacity: 0;
   pointer-events: none;
 }

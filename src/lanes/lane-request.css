@@ -5,13 +5,16 @@
 
 .lk-tag.lk-request-chip {
   gap: 4px;
-  padding-inline: 5px;
-  border: 1px solid var(--lk-border);
+  padding-inline: 7px;
+  border: 1px solid color-mix(in srgb, var(--lk-text) 9%, transparent);
+  background: color-mix(in srgb, var(--lk-card) 70%, transparent);
   white-space: nowrap;
+  transition: background-color 0.15s var(--lk-ease-out), border-color 0.15s var(--lk-ease-out), color 0.15s var(--lk-ease-out);
 }
 
 .lk-request-chip:hover {
   background: var(--lk-hover);
+  border-color: var(--lk-border-strong);
   color: var(--lk-text);
 }
 
