@@ -534,7 +534,7 @@ pub async fn git_remotes(path: String) -> Result<Vec<RemoteInfo>, String> {
     .await
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct CommitInfo {
     pub hash: String,
     pub short_hash: String,
@@ -635,6 +635,9 @@ fn patch_id_candidates(commits: &[CommitInfo]) -> Vec<&str> {
         .map(|c| c.hash.as_str())
         .collect()
 }
+
+// Field separator \x1f, record separator \x1e.
+const COMMIT_FORMAT: &str = "--pretty=format:%H\x1f%h\x1f%P\x1f%an\x1f%ae\x1f%aI\x1f%cI\x1f%ct\x1f%D\x1f%s\x1f%b\x1e";
 
 fn parse_commit_log(out: &str) -> Vec<CommitInfo> {
     let mut commits = Vec::new();
@@ -743,8 +746,6 @@ pub async fn git_log(
     let limit = limit.unwrap_or(400);
     let include_other_refs = include_other_refs.unwrap_or(false);
     let ref_args = history_ref_args(&path, include_other_refs);
-    // Field sep \x1f, record sep \x1e.
-    let fmt = "%H\x1f%h\x1f%P\x1f%an\x1f%ae\x1f%aI\x1f%cI\x1f%ct\x1f%D\x1f%s\x1f%b\x1e";
     // refs/stash reaches only the newest entry. Capture every reflog tip first,
     // then merge any older tips into the ordinary branch/tag history below.
     let stash_out = run_git(&path, &["stash", "list", "--format=%H%x1f%gs"])
@@ -761,10 +762,9 @@ pub async fn git_log(
     }
 
     let max_count = format!("--max-count={limit}");
-    let pretty_arg = format!("--pretty=format:{fmt}");
     let mut log_args: Vec<&str> = vec!["log"];
     log_args.extend(ref_args.iter().copied());
-    log_args.extend(["--date-order", max_count.as_str(), pretty_arg.as_str()]);
+    log_args.extend(["--date-order", max_count.as_str(), COMMIT_FORMAT]);
     let out = run_git(&path, &log_args)?;
     let mut res = parse_commit_log(&out);
 
@@ -779,7 +779,7 @@ pub async fn git_log(
         .filter(|hash| !existing.contains(hash))
         .collect();
     if !missing_stashes.is_empty() {
-        let mut args = vec!["log", "--no-walk=sorted", pretty_arg.as_str()];
+        let mut args = vec!["log", "--no-walk=sorted", COMMIT_FORMAT];
         args.extend(missing_stashes);
         let older = run_git(&path, &args)?;
         res.extend(parse_commit_log(&older));
@@ -1866,13 +1866,13 @@ pub async fn git_cherry_pick(
 pub struct CommittedBranch {
     pub name: String,
     pub head_hash: String,
+    pub tip: Option<CommitInfo>,
     pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
 }
 
-/// Read only the current branch after a commit, without loading other branches,
-/// history, worktrees or working files.
+/// Return the current branch and its actual tip without walking the full history.
 fn committed_branch(path: &str) -> Result<CommittedBranch, String> {
     let reference = run_git(path, &["symbolic-ref", "--quiet", "HEAD"])?;
     let reference = reference.trim();
@@ -1892,9 +1892,14 @@ fn committed_branch(path: &str) -> Result<CommittedBranch, String> {
         if counts.len() != 2 { return Err("无法读取分支提交数量".into()); }
         (counts[0], counts[1])
     };
+    // Pin the row to the sampled SHA even if HEAD moves again. A read failure
+    // must not turn a successful commit into an error or lose the push count.
+    let tip = run_git(path, &["log", "-1", COMMIT_FORMAT, fields[2], "--"])
+        .ok().and_then(|out| parse_commit_log(&out).into_iter().next());
     Ok(CommittedBranch {
         name: reference.strip_prefix("refs/heads/").unwrap_or(fields[1]).to_string(),
         head_hash: fields[2].to_string(),
+        tip,
         upstream: if fields[4].is_empty() { None } else { Some(fields[4].to_string()) },
         ahead,
         behind,

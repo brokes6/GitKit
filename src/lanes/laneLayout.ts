@@ -31,8 +31,9 @@ export interface LaneView {
   role: LaneRole;
   branch: LaneBranch;
   isTrunk: boolean;
-  /** Rows to list, newest first: own commits, or the first-parent history for the trunk. */
+  /** Rows to list, newest first. The first incoming rows are upstream-only. */
   rows: LaneCommit[];
+  incoming: number;
   /** Rows not listed because of the row cap. */
   hidden: number;
   /** Where this branch leaves its base; null for the trunk. */
@@ -96,7 +97,7 @@ export function recency(model: StackModel, name: string, touched: Record<string,
   const node = model.nodes.get(name);
   const tip = node?.updated ?? (name === model.trunk ? dateOf(model.trunkCommits[0]) : 0);
   const merged = Math.max(0, ...(model.merges.get(name) ?? []).map((m) => new Date(m.date).getTime() || 0));
-  return Math.max(tip, merged, touched[name] ?? 0);
+  return Math.max(tip, dateOf(model.incoming.get(name)?.[0]), merged, touched[name] ?? 0);
 }
 
 export function selectLaneIds(model: StackModel, { count, current, pins = {}, touched = {}, rules = DEFAULT_RULES, includeMerged = true }: SelectOptions): { id: string; role: LaneRole }[] {
@@ -152,27 +153,30 @@ export function laneView(model: StackModel, id: string, role: LaneRole, minTrunk
   if (remote) {
     const history = firstParentChain(remote.head, model.commitsByHash, model.commitsByHash.size);
     return {
-      id, role, branch: remote, isTrunk: false, rows: history.slice(0, LANE_ROW_CAP),
+      id, role, branch: remote, isTrunk: false, rows: history.slice(0, LANE_ROW_CAP), incoming: 0,
       hidden: Math.max(0, history.length - LANE_ROW_CAP), fork: null, empty: false, merged: false, longLived: false, flow: [],
     };
   }
+  const incoming = model.incoming.get(id) ?? [];
   if (id === model.trunk) {
     // Show enough trunk history to reach the deepest fork point on screen.
-    const index = new Map(model.trunkCommits.map((c, i) => [c.hash, i]));
+    const history = incoming.concat(model.trunkCommits);
+    const index = new Map(history.map((c, i) => [c.hash, i]));
     const deepest = Math.max(-1, ...minTrunkHashes.map((h) => index.get(h) ?? -1));
-    const take = Math.min(model.trunkCommits.length, Math.max(TRUNK_MIN_ROWS, deepest + 3), LANE_ROW_CAP * 2);
+    const take = Math.min(history.length, Math.max(TRUNK_MIN_ROWS, deepest + 3), LANE_ROW_CAP * 2);
     return {
       id, role, isTrunk: true,
       branch: model.trunkBranch ?? { name: id, head: model.trunkCommits[0]?.hash ?? "", current: false, ahead: 0, behind: 0 },
-      rows: model.trunkCommits.slice(0, take), hidden: Math.max(0, model.trunkCommits.length - take),
+      rows: history.slice(0, take), incoming: Math.min(incoming.length, take), hidden: history.length - take,
       fork: null, empty: false, merged: false, longLived: true, flow: [],
     };
   }
   const node = model.nodes.get(id)!;
+  const history = incoming.concat(node.commits);
   const longLived = model.longLived.includes(id);
   return {
     id, role, isTrunk: false, branch: node.branch,
-    rows: node.commits.slice(0, LANE_ROW_CAP), hidden: Math.max(0, node.commits.length - LANE_ROW_CAP),
+    rows: history.slice(0, LANE_ROW_CAP), incoming: Math.min(incoming.length, LANE_ROW_CAP), hidden: Math.max(0, history.length - LANE_ROW_CAP),
     fork: { base: node.parent, hash: node.forkHash, behind: node.behindBase, explicit: node.explicit },
     empty: node.empty, merged: node.merged, longLived, flow: longLived ? [] : flowOf(model, id),
   };
@@ -238,7 +242,7 @@ function isQuiet(model: StackModel, name: string, touched: Record<string, number
   // Branches with nothing to show (sitting on a trunk commit) go last. Merged
   // branches still list their commits, so they compete on recency like any other.
   const node = model.nodes.get(name);
-  return !!node && node.commits.length === 0 && !touched[name];
+  return !!node && node.commits.length === 0 && !model.incoming.has(name) && !touched[name];
 }
 
 function dateOf(c: LaneCommit | undefined): number {

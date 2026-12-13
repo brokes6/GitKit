@@ -57,6 +57,42 @@ test("explicitly showing a remote reads its tip and keeps a same-named local lan
   assert.ok(preview.branch.isRemote);
 });
 
+test("a fetched MR shows up on the target before local sync and only once after sync", () => {
+  for (const target of ["main", "test"]) {
+    const history = [c("merge", ["base", "feature"]), c("feature", ["base"]), c("base")];
+    const view = synced => {
+      const refs = [b(target, synced ? "merge" : "base", { upstream: "origin/" + target, behind: synced ? 0 : 2 }),
+        b("origin/" + target, "merge", { isRemote: true }), b("topic", "feature", { current: true })];
+      if (target !== "main") refs.unshift(b("main", "base"));
+      return buildLaneViews(buildStackModel(refs, history), [{ id: target, role: "parent" }])[0];
+    };
+    const fetched = view(false), synced = view(true);
+    assert.equal(fetched.rows[0]?.hash, "merge");
+    assert.equal(fetched.branch.head, "base");
+    assert.equal(fetched.incoming, 1);
+    assert.equal(synced.incoming, 0);
+    assert.deepEqual(fetched.rows.map(c => c.hash), synced.rows.map(c => c.hash));
+  }
+});
+
+test("a remote merge can link directly to a local tip outside the history page", () => {
+  const refs = [b("main", "old", { upstream: "origin/main", behind: 2 }), b("origin/main", "merge", { isRemote: true })];
+  const model = buildStackModel(refs, [c("merge", ["old", "feature"]), c("feature", ["old"])]);
+  const [target] = buildLaneViews(model, [{ id: "main", role: "parent" }]);
+  assert.equal(target.rows[0]?.hash, "merge");
+  assert.equal(target.incoming, 1);
+});
+
+test("only a verified upstream continuation is prepended to local rows", () => {
+  for (const [ahead, upstreamTip, expected] of [[0, "new", ["new", "local"]], [1, "side", ["local"]], [0, "side", ["local"]]]) {
+    const refs = [b("main", "base"), b("topic", "local", { upstream: "team/topic", ahead, behind: 1 }),
+      b("team/topic", upstreamTip, { isRemote: true }), b("origin/topic", "side", { isRemote: true })];
+    const history = [c("new", ["local"]), c("local", ["base"]), c("side", ["base"]), c("base")];
+    const [lane] = buildLaneViews(buildStackModel(refs, history), [{ id: "topic", role: "current" }]);
+    assert.deepEqual(lane.rows.map(row => row.hash), expected);
+  }
+});
+
 test("on the trunk, the other three lanes are the most recent branches; ones sitting on a trunk commit go last", () => {
   const picks = selectLaneIds(model, { count: 4, current: "main" });
   assert.deepEqual(picks.map((p) => p.id), ["main", "ui", "fix", "feat"]);

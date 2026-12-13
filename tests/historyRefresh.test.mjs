@@ -46,7 +46,7 @@ function harness(history = async () => [], info = { initialized: true, has_head:
     setSelectedCommit: value => { state.selection = value; },
     setCurrentBranch() {}, setProjects(update) { update([]); }, setWorkingSnapshot() {},
     setSelectedFile() {}, setSelectedWorkingFile() {}, setSelectedStash() {}, setSelectedStashFile() {},
-    setFocusBranch() {}, setViewChanges() {}, setDetailOpen() {}, setDetailClosing() {},
+    setWorkspaceTab() {}, setDetailOpen() {}, setDetailClosing() {},
   };
   runInNewContext(source, context);
   return { state, context, start(path = "/repo") { context.path = path; return context.readHistory(); } };
@@ -120,6 +120,7 @@ test("switching projects ignores the completed read and error from the previous 
 
 test("a cache hit and a project without a Git repository never leave loading active", async () => {
   const cached = harness();
+  cached.context.lastLoadedPath.current = "/other";
   cached.context.realCache.current.set("/repo", { ...cached.state.data, branches: [] });
   cached.start();
   assert.equal(cached.state.loadingPath, null);
@@ -128,6 +129,27 @@ test("a cache hit and a project without a Git repository never leave loading act
   plain.start(); await flush();
   assert.equal(plain.state.loadingPath, null);
   assert.equal(plain.state.data.initialized, false);
+});
+
+test("an overlapping read that refills the cache before the push reload cannot hide the new tip", async () => {
+  const old = deferred();
+  const tip = { fullHash: "pushed", parents: ["old"] };
+  const { state, context, start } = harness(() => old.promise);
+  context.loadBranches = async () => [{ name: "main", head: "old", current: true }];
+  const cancel = start();
+  await flush();
+  // Push invalidates the cache, then an older request finishes before React runs cleanup.
+  context.realCache.current.delete("/repo");
+  old.resolve([{ fullHash: "old", parents: [] }]);
+  await flush();
+  assert.equal(context.realCache.current.get("/repo").branches[0].head, "old");
+  cancel();
+  context.loadBranches = async () => [{ name: "main", head: "pushed", current: true, ahead: 0 }];
+  context.loadHistory = async () => [tip];
+  start();
+  await flush();
+  assert.equal(state.data.branches[0].head, "pushed");
+  assert.equal(state.data.commits[0], tip);
 });
 
 test("ref notifications invalidate the right history while file-only events keep it cached", () => {

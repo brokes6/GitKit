@@ -57,6 +57,21 @@ test("commit updates the push count on success before the full history refresh",
   assert.equal(context.workingOperationRef.current, false);
 });
 
+test("a successful commit publishes the Git row together with its branch tip, even if a watcher read it first", async () => {
+  const tip = { fullHash: branch.head, message: "from Git", parents: ["old-head"] };
+  const parent = { fullHash: "old-head", parents: [] };
+  for (const commits of [[parent], [tip, parent]]) {
+    const { state, run } = harness(async () => ({ ...branch, tip }), { commits });
+    await run();
+    const snapshot = state.reloads[0];
+    assert.equal(snapshot.commits[0].fullHash, snapshot.branches[0].head);
+    assert.equal(snapshot.commits[0].message, "from Git");
+    assert.equal(snapshot.commits.length, 2);
+    assert.equal(snapshot.commits[1], parent);
+    assert.equal(snapshot.branches[0].tip, undefined);
+  }
+});
+
 test("the first commit on a newly created branch clears the creation undo action immediately", async () => {
   const { state, run } = harness(async () => branch, {
     branches: [{ ...branch, creation: { name: branch.name, head: "old-head", switchTo: "base" } }],

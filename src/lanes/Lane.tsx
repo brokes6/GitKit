@@ -65,7 +65,7 @@ export const Lane = memo(function Lane({ model, view, slot, index, focused, curr
           {working.length > 0 &&
             <WorkingArea working={working} changes={changes} onOpen={handlers.onOpenChanges} />}
           {view.rows.length > 0
-            ? <CommitList commits={view.rows} hidden={view.hidden} slot={slot} previewHash={previewHash}
+            ? <CommitList commits={view.rows} incoming={view.incoming} hidden={view.hidden} slot={slot} previewHash={previewHash}
               onPreview={handlers.onPreviewCommit} onOpen={handlers.onOpenCommit} onMenu={handlers.onContextMenu} />
             : <div className="lk-card-empty">{view.branch.isRemote
               ? tx("本次读取的记录中没有这个分支的提交")
@@ -273,8 +273,8 @@ const WorkingArea = memo(function WorkingArea({ working, changes, onOpen }: {
   </section>;
 });
 
-const CommitList = memo(function CommitList({ commits, hidden, slot, previewHash, onPreview, onOpen, onMenu }: {
-  commits: LaneCommit[]; hidden: number; slot: Slot; previewHash?: string;
+const CommitList = memo(function CommitList({ commits, incoming, hidden, slot, previewHash, onPreview, onOpen, onMenu }: {
+  commits: LaneCommit[]; incoming: number; hidden: number; slot: Slot; previewHash?: string;
   onPreview: LaneHandlers["onPreviewCommit"]; onOpen: LaneHandlers["onOpenCommit"]; onMenu: LaneHandlers["onContextMenu"];
 }) {
   const branch = slot.branch;
@@ -295,7 +295,7 @@ const CommitList = memo(function CommitList({ commits, hidden, slot, previewHash
         <span className="lk-rail" /><span>{dayLabel(c.date, now, locale, days)}</span>
       </li>}
       <li data-commit-hash={c.hash} className="lk-commit" title={`${c.short} · ${c.author} · ${when}\n${c.message}\n${clickHint}`}
-        data-merge={c.parents.length > 1 || undefined} data-head={index === 0 || undefined}
+        data-merge={c.parents.length > 1 || undefined} data-head={index === incoming || undefined}
         role="button" tabIndex={0} aria-haspopup="dialog" aria-expanded={previewHash === c.hash}
         aria-controls={previewHash === c.hash ? "lk-commit-preview" : undefined}
         onClick={(e) => { if (e.detail <= 1) onPreview(slot, c.hash, e.currentTarget, e.detail === 0); }}
@@ -309,7 +309,7 @@ const CommitList = memo(function CommitList({ commits, hidden, slot, previewHash
         <span className="lk-rail" aria-hidden="true"><i /></span>
         {merge ? <MergeLine source={merge.source} target={merge.target ?? branch} />
           : <span className="lk-commit-msg">{c.message}</span>}
-        <code className="lk-commit-hash">{c.short.slice(0, 7)}</code>
+        <span>{index < incoming && <span className="lk-tag lk-tag-warn">{tx("仅远端")}</span>} <code className="lk-commit-hash">{c.short.slice(0, 7)}</code></span>
         {showAuthor ? <span className="lk-avatar" style={{ background: c.color }} title={c.author}>{c.initials}</span> : <span />}
       </li>
       </Fragment>;

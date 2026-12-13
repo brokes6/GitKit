@@ -83,6 +83,8 @@ export interface StackModel {
   trunkCommits: LaneCommit[];
   nodes: Map<string, StackNode>;
   remoteBranches: ReadonlyMap<string, LaneBranch>;
+  /** Fetched first-parent rows ahead of each local branch, newest first. */
+  incoming: ReadonlyMap<string, LaneCommit[]>;
   commitsByHash: ReadonlyMap<string, LaneCommit>;
   roots: string[];
   stacks: Stack[];
@@ -222,7 +224,7 @@ export function buildStackModel(
     || nodes.get(b)!.updated - nodes.get(a)!.updated);
 
   const facts = mergeFacts(trunk, trunkCommits, nodes, byHash, branches);
-  const { merges } = facts;
+  const { merges, incoming } = facts;
   const given = (options.longLived ?? []).filter((n) => n !== trunk && nodes.has(n));
   const longLived = given.length ? [...given, trunk] : facts.longLived;
   const trunkFp = new Set(trunkCommits.map((c) => c.hash));
@@ -245,7 +247,7 @@ export function buildStackModel(
   }
 
   const remoteBranches = new Map(branches.filter(b => b.isRemote).map(b => [remoteLaneId(b.name), b]));
-  return { trunk, trunkBranch, trunkCommits, nodes, remoteBranches, commitsByHash: byHash, roots, stacks, merges, longLived };
+  return { trunk, trunkBranch, trunkCommits, nodes, remoteBranches, incoming, commitsByHash: byHash, roots, stacks, merges, longLived };
 }
 
 const MERGE_WALK = 200;
@@ -263,16 +265,20 @@ function mergeFacts(trunk: string, trunkCommits: LaneCommit[], nodes: Map<string
   for (const node of nodes.values()) for (const c of node.commits) if (!owner.has(c.hash)) owner.set(c.hash, node.name);
   const trunkFp = new Set(trunkCommits.map((c) => c.hash));
 
-  // A server-side merge can be ahead of the local target. Attribute just
-  // the fetched first-parent extension, leaving the local lane at its own tip.
+  // Display and attribute the same verified continuation without moving local HEAD.
+  const incoming = new Map<string, LaneCommit[]>();
   const tracking = new Map(branches.filter(b => b.isRemote).map(b => [b.name, b.head]));
   for (const branch of branches) {
     const tip = branch.upstream && tracking.get(branch.upstream);
     if (branch.isRemote || !tip || tip === branch.head || branch.ahead > 0) continue;
     const extension = firstParentChain(tip, byHash, 1000);
-    const at = extension.findIndex(c => c.hash === branch.head);
-    if (at < 0) continue;
-    for (const commit of extension.slice(0, at)) {
+    // The parent hash still proves the connection when the local row falls
+    // just outside the loaded history page.
+    const last = extension.findIndex(c => c.parents[0] === branch.head);
+    if (last < 0) continue;
+    const rows = extension.slice(0, last + 1);
+    incoming.set(branch.name, rows);
+    for (const commit of rows) {
       if (!owner.has(commit.hash)) owner.set(commit.hash, branch.name);
       if (branch.name === trunk) trunkFp.add(commit.hash);
     }
@@ -325,7 +331,7 @@ function mergeFacts(trunk: string, trunkCommits: LaneCommit[], nodes: Map<string
   }
   const avg = (name: string) => { const s = score.get(name); return s ? s.sum / s.n : 0.5; };
   candidates.sort((a, b) => avg(a) - avg(b) || a.localeCompare(b));
-  return { merges, longLived: [...candidates, trunk] };
+  return { merges, incoming, longLived: [...candidates, trunk] };
 }
 
 function time(date: string): number {

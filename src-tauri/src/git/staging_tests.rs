@@ -206,10 +206,49 @@ fn commits_return_current_upstream_counts_without_waiting_for_history() {
             .unwrap().unwrap();
         assert_eq!(branch.name, "main");
         assert_eq!(branch.head_hash, repo.git(&["rev-parse", "HEAD"]).trim());
+        let tip = branch.tip.unwrap();
+        assert_eq!(tip.hash, branch.head_hash);
+        assert_eq!(tip.parents, [repo.git(&["rev-parse", "HEAD^"]).trim()]);
+        assert_eq!(tip.subject, "local change");
         assert_eq!(branch.upstream.as_deref(), Some("origin/main"));
         assert_eq!((branch.ahead, branch.behind), (ahead, 0));
     }
     assert_eq!(repo.git(&["rev-parse", "refs/remotes/origin/main"]), base);
+}
+
+#[test]
+fn commit_push_and_review_refresh_expose_both_tips_without_a_local_merge() {
+    let remote = StagingRepo::new(true);
+    let repo = StagingRepo::new(false);
+    let path = repo.path().to_string();
+    repo.git(&["remote", "add", "origin", remote.path()]);
+    repo.git(&["fetch", "origin"]);
+    repo.git(&["checkout", "-b", "main", "--track", "origin/main"]);
+    let base = repo.git(&["rev-parse", "main"]);
+    repo.git(&["checkout", "-b", "topic"]);
+    repo.git(&["push", "-u", "origin", "topic"]);
+    repo.write("change.txt", "change\n");
+    let staged = repo.stage(&["change.txt"]);
+    let branch = commit_index_inner(&path, "new commit", &staged.revision, None, None).unwrap().unwrap();
+    let tip = branch.tip.unwrap();
+    assert_eq!(branch.ahead, 1);
+    tauri::async_runtime::block_on(async {
+        git_push(path.clone(), None).await.unwrap();
+        let branches = git_branches(path.clone()).await.unwrap();
+        let current = branches.iter().find(|b| b.current).unwrap();
+        assert_eq!(current.head_hash, tip.hash);
+        assert_eq!(current.ahead, 0);
+        assert_eq!(repo.git(&["rev-parse", "origin/topic"]).trim(), tip.hash);
+
+        remote.git(&["merge", "--no-ff", "topic", "-m", "reviewed merge"]);
+        git_refresh_remote_branches(path.clone(), "origin".into(), remote.path().into(), None).await.unwrap();
+        let history = git_log(path.clone(), None, None, None).await.unwrap();
+        let merged = history.iter().find(|c| c.subject == "reviewed merge").unwrap();
+        assert_eq!(merged.parents, [base.trim(), &tip.hash]);
+        assert_eq!(repo.git(&["rev-parse", "origin/main"]).trim(), merged.hash);
+        assert_eq!(repo.git(&["rev-parse", "main"]), base);
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), tip.hash);
+    });
 }
 
 #[test]
@@ -302,6 +341,9 @@ fn unborn_staging_unstaging_and_initial_commit_preserve_new_files() {
     let branch = commit_index_inner(repo.path(), "initial", &staged.revision, None, None).unwrap().unwrap();
     assert_eq!(branch.name, "main");
     assert_eq!(branch.head_hash, repo.git(&["rev-parse", "HEAD"]).trim());
+    let tip = branch.tip.unwrap();
+    assert_eq!(tip.subject, "initial");
+    assert!(tip.parents.is_empty());
     assert!(branch.upstream.is_none());
     assert_eq!((branch.ahead, branch.behind), (0, 0));
     assert_eq!(repo.git(&["show", "HEAD:initial.txt"]), "working\n");

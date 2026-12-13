@@ -488,7 +488,11 @@ export async function loadHistory(
   includePatchIds = false,
 ): Promise<Commit[]> {
   const raw = await invoke<RCommit[]>("git_log", { path, limit, includeOtherRefs, includePatchIds });
-  return raw.map((c) => ({
+  return raw.map(mapCommit);
+}
+
+function mapCommit(c: RCommit): Commit {
+  return {
     hash: c.short_hash,
     fullHash: c.hash,
     // Strip git's auto "On <branch>: " / "WIP on <branch>: " prefix so a stash
@@ -514,7 +518,7 @@ export async function loadHistory(
     parents: c.parents,
     stats: { additions: 0, deletions: 0, files: 0 },
     files: [],
-  }));
+  };
 }
 
 export async function loadStatus(path: string): Promise<WorkingFile[]> {
@@ -891,12 +895,14 @@ export async function checkoutSync(path: string, branch: string, hash: string): 
 export async function commit(
   path: string, message: string, expectedRevision: string,
   name?: string, email?: string,
-): Promise<Branch | null> {
-  const branch = await invoke<Pick<RBranch, "name" | "head_hash" | "upstream" | "ahead" | "behind"> | null>(
+): Promise<(Branch & { tip?: Commit }) | null> {
+  type Snapshot = Pick<RBranch, "name" | "head_hash" | "upstream" | "ahead" | "behind"> & { tip: RCommit | null };
+  const branch = await invoke<Snapshot | null>(
     "git_commit", { path, message, expectedRevision, name: name ?? null, email: email ?? null });
   return branch ? {
     name: branch.name, head: branch.head_hash, remote: branch.upstream ?? undefined,
     ahead: branch.ahead, behind: branch.behind, current: true, color: branchColor(branch.name),
+    ...(branch.tip && branch.tip.hash === branch.head_hash ? { tip: mapCommit(branch.tip) } : {}),
   } : null;
 }
 

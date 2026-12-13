@@ -5405,8 +5405,8 @@ export default function App() {
   // transition (`startSwitch`) so rebuilding the whole timeline renders
   // interruptibly instead of freezing the main thread for ~1s — on a cache HIT
   // the data is already in memory (no git), on a MISS git runs off-thread first.
-  // We never re-fetch a cached repo on a plain switch; forced refreshes delete
-  // the cache entry so they miss and re-fetch (and apply urgently, in place).
+  // Only project switches can reuse history. An older read can fill the cache
+  // between invalidation and the effect for a same-project refresh.
   const path = activeProject?.path;
   const stashSnapshot = stashListRead?.path === path ? stashListRead : null;
   const stashEntries = stashSnapshot?.entries;
@@ -5752,7 +5752,7 @@ export default function App() {
     // A watcher may supersede this read. Consume the reset only when applied.
     const resetView = isSwitch || pendingViewReset.current;
 
-    const cached = realCache.current.get(path);
+    const cached = isSwitch ? realCache.current.get(path) : undefined;
     if (cached) {
       setHistoryReadPath(null);
       // A cache hit is a real user access, so promote it in the bounded LRU.
@@ -5765,8 +5765,7 @@ export default function App() {
         syncBranch(latest);
         if (resetView) applyView();
       };
-      // Switch → defer the big timeline render (no freeze); refresh → urgent.
-      if (isSwitch) startSwitch(apply); else apply();
+      startSwitch(apply);
       return () => { cancelled = true; };
     }
 
@@ -6669,21 +6668,24 @@ export default function App() {
         setReloadTick((n) => n + 1);
         throw new Error(tx("当前分支已变化，请检查刷新后的改动再提交"));
       }
-      const committedBranch = await gitCommit(repoPath, message, revision, identity?.name, identity?.email);
-      // Publish the authoritative push count before history/graph refresh finishes.
-      if (committedBranch) {
+      const snapshot = await gitCommit(repoPath, message, revision, identity?.name, identity?.email);
+      // Advance the lane and its push count together, before the full reread.
+      if (snapshot) {
+        const { tip, ...committedBranch } = snapshot;
         setRealData((prev) => {
           if (!prev || prev.path !== repoPath) return prev;
           const color = branchColor(committedBranch.name, prev.branchColors);
           const branches = prev.branches.map((branch) => branch.name === committedBranch.name
             ? { ...branch, ...committedBranch, creation: undefined, color } : branch.current ? { ...branch, creation: undefined, current: false } : branch);
           if (!branches.some((branch) => branch.name === committedBranch.name)) branches.push({ ...committedBranch, color });
-          return { ...prev, hasHead: true, currentBranch: committedBranch.name, branches };
+          const commits = tip && !prev.commits.some(c => c.fullHash === tip.fullHash)
+            ? [tip, ...prev.commits] : prev.commits;
+          return { ...prev, hasHead: true, currentBranch: committedBranch.name, branches, commits };
         });
         if (activePathRef.current === repoPath) setCurrentBranch(committedBranch.name);
       }
       realCache.current.delete(repoPath);
-      setReloadTick((n) => n + 1);
+      if (activePathRef.current === repoPath) setReloadTick((n) => n + 1);
       toast.success(tf("已提交 {0} 个文件", workingFileCount(files)));
     } finally {
       workingMutationEpoch.current.set(repoPath, (workingMutationEpoch.current.get(repoPath) ?? 0) + 1);

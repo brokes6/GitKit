@@ -57,6 +57,19 @@ test("commit sends only the reviewed revision and chosen identity without stagin
   });
 });
 
+test("commit maps the actual Git subject, parents and author for the lane", async () => {
+  mock(async () => ({
+    name: "topic", head_hash: "new-head", upstream: "origin/topic", ahead: 1, behind: 0,
+    tip: { hash: "new-head", short_hash: "new", subject: "hook-edited message", parents: ["base"],
+      author_name: "Actual Author", author_email: "author@example.invalid", refs: ["HEAD -> topic"] },
+  }));
+  const { tip } = await commit("/repo", "submitted message", "reviewed-index");
+  assert.equal(tip.fullHash, "new-head");
+  assert.equal(tip.message, "hook-edited message");
+  assert.deepEqual(tip.parents, ["base"]);
+  assert.equal(tip.author.name, "Actual Author");
+});
+
 test("commit preserves branches without an upstream and unavailable snapshots", async () => {
   mock(async () => ({ name: "main", head_hash: "initial-head", upstream: null, ahead: 0, behind: 0 }));
   const branch = await commit("/repo", "initial", "reviewed-index");
