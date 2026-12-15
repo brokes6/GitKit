@@ -161,6 +161,60 @@ test("a merged branch lists its commits and flow steps, and each visible merge c
   assert.deepEqual(selectLaneIds(withOld, { count: 3, current: "master" }).map((p) => p.id), ["master", "f", "test"]);
 });
 
+test("a branch keeps its history and merge links as it advances between merges", () => {
+  const history = [
+    c("M2", ["M1", "t2"]), c("M1", ["base", "t1"]),
+    c("t3", ["t2"]), c("t2", ["t1"]), c("t1", ["base"]), c("base"),
+  ];
+  for (const [master, tip, rows, merged] of [
+    ["M1", "t1", ["t1"], true],
+    ["M1", "t2", ["t2", "t1"], false],
+    ["M2", "t2", ["t2", "t1"], true],
+    ["M2", "t3", ["t3", "t2", "t1"], false],
+  ]) {
+    const model = buildStackModel([b("master", master), b("test", tip)], history);
+    const views = buildLaneViews(model, [{ id: "master", role: "current" }, { id: "test", role: "recent" }]);
+    const lane = views[1];
+    assert.deepEqual(lane.rows.map(row => row.hash), rows);
+    assert.equal(lane.fork.hash, "base");
+    assert.equal(lane.fork.behind, merged ? null : master === "M2" ? 2 : 1);
+    assert.equal(lane.merged, merged);
+    assert.equal(lane.empty, merged);
+    assert.equal(lane.flow[0].merge.stale, !merged);
+    const links = laneLinks(views, model);
+    assert.deepEqual(links.find(l => l.kind === "fork").to, { lane: "master", hash: "base" });
+    assert.deepEqual(links.filter(l => l.kind === "merge").map(l => [l.from.hash, l.to.hash]),
+      master === "M2" ? [["M2", "t2"], ["M1", "t1"]] : [["M1", "t1"]]);
+  }
+});
+
+test("a fork on the fetched trunk stays the same before and after syncing master", () => {
+  const history = [
+    c("M", ["base", "t1"]), c("base", ["old"]), c("old"),
+    c("t2", ["t1"]), c("t1", ["base"]),
+  ];
+  for (const head of ["old", "M"]) {
+    const model = buildStackModel([
+      b("master", head, { upstream: "origin/master", behind: head === "old" ? 2 : 0 }),
+      b("origin/master", "M", { isRemote: true }), b("test", "t2"),
+    ], history);
+    const [lane] = buildLaneViews(model, [{ id: "test", role: "current" }]);
+    assert.deepEqual(lane.rows.map(row => row.hash), ["t2", "t1"]);
+    assert.equal(lane.fork.hash, "base");
+    assert.equal(lane.merged, false);
+  }
+});
+
+test("a branch keeps loaded rows when its original fork is outside the page", () => {
+  const model = buildStackModel([b("master", "M"), b("test", "t3")], [
+    c("M", ["base", "t2"]), c("t3", ["t2"]), c("t2", ["t1"]), c("t1", ["base"]),
+  ]);
+  const [lane] = buildLaneViews(model, [{ id: "test", role: "current" }]);
+  assert.deepEqual(lane.rows.map(row => row.hash), ["t3", "t2", "t1"]);
+  assert.equal(lane.fork.hash, null);
+  assert.equal(lane.merged, false);
+});
+
 test("lane rules from settings: named lists skip missing branches, trunk rule, merged filter", () => {
   const rules = [
     { kind: "current" },

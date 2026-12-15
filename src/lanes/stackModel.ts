@@ -36,7 +36,7 @@ export interface StackNode {
   branch: LaneBranch;
   /** Base branch name; equals the trunk name for roots. */
   parent: string;
-  /** Commits owned by this branch, newest first. */
+  /** First-parent history for display, including previously merged commits, newest first. */
   commits: LaneCommit[];
   /** Commit where this branch leaves its base, when it is in the loaded history. */
   forkHash: string | null;
@@ -194,8 +194,6 @@ export function buildStackModel(
 
   for (const node of nodes.values()) {
     if (node.parent !== trunk) nodes.get(node.parent)!.children.push(node.name);
-    const baseHead = node.parent === trunk ? trunkBranch?.head : nodes.get(node.parent)?.branch.head;
-    node.behindBase = countUntil(baseHead, node.forkHash, byHash);
   }
   const roots: string[] = [];
   for (const node of nodes.values()) {
@@ -224,26 +222,22 @@ export function buildStackModel(
     || nodes.get(b)!.updated - nodes.get(a)!.updated);
 
   const facts = mergeFacts(trunk, trunkCommits, nodes, byHash, branches);
-  const { merges, incoming } = facts;
+  const { merges, incoming, trunkFp } = facts;
   const given = (options.longLived ?? []).filter((n) => n !== trunk && nodes.has(n));
   const longLived = given.length ? [...given, trunk] : facts.longLived;
-  const trunkFp = new Set(trunkCommits.map((c) => c.hash));
   for (const node of nodes.values()) {
     node.merged = !!merges.get(node.name)?.some((m) => m.into === trunk && !m.stale);
-    // A merged branch's tip is reachable from the trunk, so the inferred walk
-    // found nothing of its own and stopped at the tip. Walk its first-parent
-    // line back to where it left the trunk: those are the commits it brought
-    // in (still worth listing), and that is its real fork point.
-    if (node.empty && node.forkHash && !trunkFp.has(node.forkHash)) {
+    // The walk stops at the last merged commit even when the branch has advanced.
+    // For display, follow both first-parent lines back to their shared fork.
+    if (node.parent === trunk && node.forkHash && !trunkFp.has(node.forkHash)) {
       const chain = firstParentChain(node.branch.head, byHash, OWN_COMMIT_LIMIT);
       const at = chain.findIndex((c) => trunkFp.has(c.hash));
-      if (at > 0) {
-        node.commits = chain.slice(0, at);
-        node.forkHash = chain[at].hash;
-        node.merged = true; // its content is on the trunk, whichever way it got there
-      }
+      node.commits = at < 0 ? chain : chain.slice(0, at);
+      node.forkHash = at < 0 ? null : chain[at].hash;
+      if (node.empty && at > 0) node.merged = true;
     }
-    if (node.merged) node.behindBase = null;
+    const baseHead = node.parent === trunk ? trunkBranch?.head : nodes.get(node.parent)?.branch.head;
+    node.behindBase = node.merged ? null : countUntil(baseHead, node.forkHash, byHash);
   }
 
   const remoteBranches = new Map(branches.filter(b => b.isRemote).map(b => [remoteLaneId(b.name), b]));
@@ -331,7 +325,7 @@ function mergeFacts(trunk: string, trunkCommits: LaneCommit[], nodes: Map<string
   }
   const avg = (name: string) => { const s = score.get(name); return s ? s.sum / s.n : 0.5; };
   candidates.sort((a, b) => avg(a) - avg(b) || a.localeCompare(b));
-  return { merges, incoming, longLived: [...candidates, trunk] };
+  return { merges, incoming, trunkFp, longLived: [...candidates, trunk] };
 }
 
 function time(date: string): number {
