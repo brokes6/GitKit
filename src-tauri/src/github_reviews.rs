@@ -1,5 +1,6 @@
 //! Native polling continues while the WebView is in the background. Each
 //! linked CLI identity owns its own task, baseline and retry delay.
+use crate::connection::State;
 use crate::gh::GhAccount;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -14,9 +15,21 @@ type Snapshot = BTreeMap<u64, Pull>;
 pub struct ReviewPollers(Mutex<HashMap<AccountKey, Poller>>);
 
 struct Poller {
+    retry: std::sync::Arc<tokio::sync::Notify>,
     task: tauri::async_runtime::JoinHandle<()>,
     preferences: tokio::sync::watch::Sender<(bool, bool)>,
     inbox: tokio::sync::watch::Receiver<AccountInbox>,
+}
+
+#[tauri::command]
+pub fn github_review_retry(state: tauri::State<'_, ReviewPollers>) -> Result<(), String> {
+    let running = state.0.lock().map_err(|e| e.to_string())?;
+    for poller in running.values() {
+        if poller.inbox.borrow().error.is_some() {
+            poller.retry.notify_one();
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Serialize)]
@@ -99,7 +112,13 @@ async fn search(
                 .bearer_auth(token)
                 .send()
                 .await
-                .map_err(|_| "GitHub PR request failed")?;
+                .map_err(|error| match State::transport(&error) {
+                    State::Certificate => "证书验证失败，请检查证书信任设置。",
+                    State::Proxy => "代理连接失败，请检查代理设置",
+                    State::Timeout => "GitHub 请求超时",
+                    State::Network => "无法连接 GitHub，请检查网络或实例地址后重试",
+                    _ => "Invalid GitHub search response",
+                })?;
             if !response.status().is_success() {
                 return Err(format!("GitHub HTTP {}", response.status().as_u16()));
             }
@@ -164,6 +183,7 @@ async fn monitor(
     account: GhAccount,
     preferences: tokio::sync::watch::Receiver<(bool, bool)>,
     inbox: tokio::sync::watch::Sender<AccountInbox>,
+    retry: std::sync::Arc<tokio::sync::Notify>,
 ) {
     let mut previous = None;
     let mut delay = 60;
@@ -226,7 +246,13 @@ async fn monitor(
             Err(error) => {
                 inbox.send_modify(|state| state.error = Some(error.clone()));
                 let _ = app.emit_to("main", "github-review-inbox-changed", ());
-                if preferences.borrow().1 && last_error.as_ref() != Some(&error) {
+                let transient = matches!(
+                    error.as_str(),
+                    "GitHub 请求超时"
+                        | "无法连接 GitHub，请检查网络或实例地址后重试"
+                        | "代理连接失败，请检查代理设置"
+                );
+                if !transient && preferences.borrow().1 && last_error.as_ref() != Some(&error) {
                     let title = if preferences.borrow().0 {
                         "GitHub PR alerts unavailable"
                     } else {
@@ -250,7 +276,7 @@ async fn monitor(
                 delay = (delay * 2).min(900);
             }
         }
-        tokio::time::sleep(Duration::from_secs(delay)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(delay), retry.notified()).await;
     }
 }
 
@@ -291,16 +317,19 @@ pub fn github_review_configure(
                 items: None,
                 error: None,
             });
+            let retry = std::sync::Arc::new(tokio::sync::Notify::new());
             let task = tauri::async_runtime::spawn(monitor(
                 app.clone(),
                 client.clone(),
                 account,
                 rx,
                 sender,
+                retry.clone(),
             ));
             running.insert(
                 key,
                 Poller {
+                    retry,
                     task,
                     preferences,
                     inbox,

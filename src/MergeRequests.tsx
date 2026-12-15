@@ -1,3 +1,4 @@
+import { connectionMessage, networkHint, readProfile } from "./instanceConnection";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, ArrowRight, Check, CheckCircle2, ChevronLeft, Clock3, Download, ExternalLink, GitMerge, GitPullRequest, KeyRound, LoaderCircle, RefreshCw, ShieldCheck, X } from "lucide-react";
@@ -143,10 +144,13 @@ function GithubInbox({ accounts, onOpen }: {
   accounts: GithubInboxAccount[];
   onOpen: (account: GithubInboxAccount, item: NonNullable<GithubInboxAccount["items"]>[number]) => void;
 }) {
-  return <div className="gkm-list-body">{accounts.map(account =>
-    <section key={account.url + "/" + account.login}>
+  return <div className="gkm-list-body">{accounts.map(account => {
+    const hint = account.error && (networkHint("GitHub", account.url, account.error)
+      || (account.error === "GitHub HTTP 403" ? connectionMessage("forbidden", account.url, readProfile("GitHub", account.url)) : null));
+    return <section key={account.url + "/" + account.login}>
       <div className="gkm-inbox-account"><strong>@{account.login}</strong><span>{new URL(account.url).host}</span></div>
-      {account.error && <Banner tone="error">{translateNativeMessage(account.error)}{account.items && <small>{tx("正在显示上次同步的结果。")}</small>}</Banner>}
+      {account.error && <Banner tone={hint ? "warning" : "error"}>{hint || translateNativeMessage(account.error)}
+        {account.items && <small>{tx("正在显示上次同步的结果。")}</small>}</Banner>}
       {account.items === null ? !account.error && <MergeRequestListSkeleton /> :
         account.items.length === 0 ? <EmptyState title={tx("没有相关的开放请求")} /> :
         account.items.map(item => <button type="button" className="gkm-row" key={item.repository + "#" + item.number}
@@ -156,10 +160,13 @@ function GithubInbox({ accounts, onOpen }: {
           <span className="gkm-row-project" title={item.repository}>{item.repository} #{item.number}</span>
           <span className="gkm-row-meta"><span className="gkm-row-roles">{[item.roles & 1 ? tx("我审核") : "", item.roles & 2 ? tx("指派给我") : ""].filter(Boolean).join(" · ")}</span></span>
         </button>)}
-    </section>)}</div>;
+    </section>;
+  })}</div>;
 }
 
 export interface MergeRequestPopoverProps {
+  glabInstance?: string;
+  onRetryGithub?: () => void;
   githubAccounts: GithubInboxAccount[];
   githubSelected: boolean;
   onProvider: (github: boolean) => void;
@@ -176,7 +183,7 @@ export interface MergeRequestPopoverProps {
   onConfigure?: () => void;
 }
 
-export function MergeRequestPopover({ theme, snapshot, configured, error, open, anchorRef, onClose, onSelect, onRefresh, onConfigure, githubAccounts, githubSelected, onProvider, onOpenGithub }: MergeRequestPopoverProps) {
+export function MergeRequestPopover({ glabInstance, onRetryGithub, theme, snapshot, configured, error, open, anchorRef, onClose, onSelect, onRefresh, onConfigure, githubAccounts, githubSelected, onProvider, onOpenGithub }: MergeRequestPopoverProps) {
   const [present, setPresent] = useState(open);
   const openRef = useRef(open);
   openRef.current = open;
@@ -192,7 +199,9 @@ export function MergeRequestPopover({ theme, snapshot, configured, error, open, 
   const items = snapshot?.items ?? [];
   const visible = filter === "all" ? items : items.filter(item => item.roles.includes(filter));
   const failure = error || refreshError || snapshot?.error?.message || null;
-  const authError = snapshot?.error?.kind === "unauthorized" || snapshot?.error?.kind === "invalid_config";
+  const connectionHint = failure && networkHint("GitLab", glabInstance || snapshot?.instanceUrl || "", failure,
+    failure === snapshot?.error?.message ? snapshot?.error?.kind : undefined);
+  const authError = !connectionHint && (snapshot?.error?.kind === "unauthorized" || snapshot?.error?.kind === "invalid_config");
   const hasCache = snapshot?.lastCheckedAt !== null && snapshot?.lastCheckedAt !== undefined;
   const busy = refreshing || snapshot?.refreshing || (configured && !hasCache && !failure);
 
@@ -322,6 +331,8 @@ export function MergeRequestPopover({ theme, snapshot, configured, error, open, 
             {tx("所有项目")}{!githubSelected && snapshot?.user && ` · @${snapshot.user.username}`}
           </p>
         </div>
+        {githubSelected && githubAccounts.some(account => account.error) && <button type="button" className="gkm-icon-button"
+          aria-label={tx("重新检测")} title={tx("重新检测")} onClick={onRetryGithub}><RefreshCw size={15}/></button>}
         {configured && !githubSelected && <button className="gkm-icon-button" type="button" aria-label={tx("刷新合并请求")} title={tx("刷新合并请求")} onClick={refresh} disabled={busy}>
           <RefreshCw size={15} className={busy ? "gkm-spin" : undefined} aria-hidden="true" />
         </button>}
@@ -344,10 +355,10 @@ export function MergeRequestPopover({ theme, snapshot, configured, error, open, 
     {githubSelected ? <GithubInbox accounts={githubAccounts} onOpen={onOpenGithub} /> : <>
     <div className="gkm-list-body" ref={listRef} onScroll={event => { scrollPositions.current[filter] = event.currentTarget.scrollTop; }}>
       {!configured ? <EmptyState action={configure} title={tx("连接账号，查看相关请求")}>{tx("连接 GitLab 账号，同步所有项目中由你审核、指派给你和你发起的合并请求。")}</EmptyState> : <>
-        {failure && <Banner tone="error" action={authError && onConfigure ? <button className="gkm-text-button" type="button" onClick={onConfigure}>{tx("更新凭据")}</button> : undefined}>{translateNativeMessage(failure)}{hasCache && <small>{tx("正在显示上次同步的结果。")}</small>}</Banner>}
+        {failure && <Banner tone={connectionHint ? "warning" : "error"} action={authError && onConfigure ? <button className="gkm-text-button" type="button" onClick={onConfigure}>{tx("更新凭据")}</button> : undefined}>{connectionHint || translateNativeMessage(failure)}{hasCache && <small>{tx("正在显示上次同步的结果。")}</small>}</Banner>}
         {snapshot?.stale && !failure && <Banner>{tx("缓存可能已过期，刷新后确认最新状态。")}</Banner>}
         {snapshot?.persistenceError && <Banner>{tx("已读记录保存失败，下次启动可能再次显示新提醒。")}</Banner>}
-        {!hasCache && busy ? <MergeRequestListSkeleton /> : !hasCache && failure ? <EmptyState title={tx("暂时无法同步")} action={configure}>{tx("连接恢复后可以重试。")}</EmptyState> : visible.length === 0 ? <EmptyState title={filter === "all" ? tx("没有相关的开放请求") : tx("这个角色下暂无请求")}>
+        {!hasCache && busy ? <MergeRequestListSkeleton /> : !hasCache && failure ? <EmptyState title={tx("暂时无法同步")} action={authError ? configure : undefined}>{tx("连接恢复后可以重试。")}</EmptyState> : visible.length === 0 ? <EmptyState title={filter === "all" ? tx("没有相关的开放请求") : tx("这个角色下暂无请求")}>
           {filter !== "all" && tx("可以切换到全部，查看其他相关请求。")}
         </EmptyState> : visible.map(item => <MergeRequestRow key={item.id} item={item} unread={!!snapshot?.unseenIds.includes(item.id)} onSelect={onSelect} />)}
       </>}

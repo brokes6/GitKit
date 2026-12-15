@@ -1,3 +1,4 @@
+import { networkHint, connectionMessage, readProfile } from "../src/instanceConnection.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -13,7 +14,7 @@ function render(accounts) {
   const renderInbox = runInNewContext(code + "\nGithubInbox", {
     React: { createElement: (type, props, ...children) => ({ type, props, children: children.flat(Infinity) }) },
     GitPullRequest: "icon", ExternalLink: "icon", MergeRequestListSkeleton: "loading", EmptyState: "empty", Banner: "error",
-    tx: x => x, translateNativeMessage: x => x, URL,
+    networkHint, connectionMessage, readProfile, tx: x => x, translateNativeMessage: x => x, URL,
   });
   const nodes = [];
   function visit(node) {
@@ -42,4 +43,16 @@ test("loading and empty account states are distinct", () => {
   const { nodes } = render([{ login: "first", url, items: null }, { login: "second", url, items: [] }]);
   assert.equal(nodes.filter(n => n.type === "loading").length, 1);
   assert.equal(nodes.filter(n => n.type === "empty").length, 1);
+});
+
+test("a network warning leaves cached rows usable and never suggests a login", () => {
+  const { nodes } = render([{
+    login: "work", url: "https://code.corp.test", items: [{ number: 5, repository: "org/repo", title: "PR", roles: 1 }],
+    error: "无法连接 GitHub，请检查网络或实例地址后重试",
+  }]);
+  const banner = nodes.find(n => n.type === "error");
+  assert.equal(banner.props.tone, "warning");
+  assert.match(banner.children[0], /VPN/);
+  assert.doesNotMatch(banner.children[0], /登录/);
+  assert.equal(nodes.filter(n => n.type === "button").length, 1);
 });

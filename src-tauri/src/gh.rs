@@ -1,3 +1,4 @@
+use crate::connection::{AccountCheck, State};
 use serde::Deserialize;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -70,32 +71,45 @@ async fn run(args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-#[tauri::command]
-pub async fn gh_accounts(instance_url: String) -> Result<Vec<String>, String> {
-    let hostname = host(&instance_url)?;
-    let output = run(&["auth", "status", "--hostname", hostname, "--json", "hosts"]).await?;
-    verified_logins(hostname, &output)
+pub async fn check_accounts(instance: &str) -> Result<Vec<AccountCheck>, String> {
+    let hostname = host(instance)?;
+    let output = run(&["auth", "status", "--hostname", hostname, "--json", "hosts"]).await;
+    match output {
+        Ok(output) => account_checks(hostname, &output),
+        Err(message) => Ok(vec![AccountCheck {
+            login: None,
+            state: State::diagnostic(&message),
+        }]),
+    }
 }
 
-fn verified_logins(hostname: &str, output: &[u8]) -> Result<Vec<String>, String> {
+// gh exits successfully in JSON mode even when individual accounts failed.
+fn account_checks(hostname: &str, output: &[u8]) -> Result<Vec<AccountCheck>, String> {
     let status: serde_json::Value =
         serde_json::from_slice(output).map_err(|_| "无法读取 gh 账号列表")?;
-    let accounts: Vec<_> = status["hosts"][hostname]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|entry| entry["state"] == "success")
-        .filter_map(|entry| {
-            entry["login"]
+    let hosts = status["hosts"].as_object().ok_or("无法读取 gh 账号列表")?;
+    let Some(host) = hosts.get(hostname) else {
+        return Ok(vec![AccountCheck {
+            login: None,
+            state: State::Login,
+        }]);
+    };
+    let entries = host.as_array().ok_or("无法读取 gh 账号列表")?;
+    Ok(entries
+        .iter()
+        .map(|entry| {
+            let login = entry["login"]
                 .as_str()
                 .filter(|login| valid_login(login))
-                .map(str::to_owned)
+                .map(str::to_owned);
+            let state = if entry["state"] == "success" && login.is_some() {
+                State::Ready
+            } else {
+                State::diagnostic(entry["error"].as_str().unwrap_or_default())
+            };
+            AccountCheck { login, state }
         })
-        .collect();
-    if accounts.is_empty() {
-        return Err("请检查 gh 登录状态和网络连接".into());
-    }
-    Ok(accounts)
+        .collect())
 }
 
 impl GhAccount {
@@ -155,14 +169,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_verified_logins_on_the_requested_host_reach_the_renderer() {
-        let output = br#"{"hosts":{"github.com":[{"state":"success","login":"one","active":true},{"state":"error","login":"expired"},{"state":"success","login":"two_org","active":false}],"other.test":[{"state":"success","login":"other"}]}}"#;
+    fn only_verified_logins_are_selectable_and_diagnostics_are_redacted() {
+        let output = br#"{"hosts":{"github.com":[{"state":"success","login":"one","active":true},{"state":"error","login":"two","error":"dial tcp: no such host private-value"},{"state":"error","login":"three","error":"HTTP 401"}],"other.test":[{"state":"success","login":"other"}]}}"#;
+        let rows = account_checks("github.com", output).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].state, State::Ready);
+        assert_eq!(rows[1].login.as_deref(), Some("two"));
+        assert_eq!(rows[1].state, State::Network);
+        assert_eq!(rows[2].state, State::Unauthorized);
+        assert!(!serde_json::to_string(&rows)
+            .unwrap()
+            .contains("private-value"));
         assert_eq!(
-            verified_logins("github.com", output).unwrap(),
-            ["one", "two_org"]
+            account_checks("missing.test", output).unwrap()[0].state,
+            State::Login
         );
-        assert!(verified_logins("missing.test", output).is_err());
-        assert!(verified_logins("github.com", b"{}").is_err());
+        assert!(account_checks("github.com", b"{}").is_err());
         for bad in [
             "http://example.com",
             "https://user@example.com",

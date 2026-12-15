@@ -1,4 +1,7 @@
 {
+  "证书验证失败，请检查证书信任设置。": "Certificate verification failed. Check certificate trust settings.",
+  "代理连接失败，请检查代理设置": "Proxy connection failed. Check your proxy settings.",
+  "GitHub 请求超时": "GitHub request timed out",
   "无法读取推送配置": "Could not read Git push configuration",
   "无法确定推送地址": "Could not determine the push URL",
   "无法确定当前分支": "Could not determine the current branch",

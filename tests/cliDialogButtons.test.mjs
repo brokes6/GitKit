@@ -15,7 +15,7 @@ function buttons(platform) {
     glabLoginCommand: () => "glab auth login", readGlabInstances: () => [], useState: value => [value, () => {}],
     useRef: current => ({ current }), useLayoutEffect() {}, useEffect() {}, useCallback: fn => fn,
     invoke: () => { actions.push("verify"); return new Promise(() => {}); },
-    SettingsFormDialog: "dialog", TerminalSquare: "icon",
+    InstanceFields: "fields", loadGithubAccounts: () => [], SettingsFormDialog: "dialog", TerminalSquare: "icon",
     React: { createElement: (type, props, ...children) => ({ type, props, children }) },
   });
   const form = tree.children.find(node => node?.type === "form");

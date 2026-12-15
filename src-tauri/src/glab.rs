@@ -1,3 +1,4 @@
+use crate::connection::{AccountCheck, State};
 use reqwest::{header::HeaderValue, Url};
 use serde_json::Value;
 use std::process::Stdio;
@@ -220,7 +221,7 @@ pub(crate) async fn api(
 ) -> Result<Value, String> {
     let base = cli_endpoint(instance)?;
     let credential = credential(&base).await?;
-    let mut response = request(&base, endpoint, body, &credential).await?;
+    let response = request(&base, endpoint, body, &credential).await?;
     if !response.status().is_success() {
         if response.status().is_redirection() {
             return Err("GitLab 地址发生重定向，请更新实例或仓库地址后重试".into());
@@ -231,6 +232,10 @@ pub(crate) async fn api(
         )
         .into());
     }
+    read_json(response).await
+}
+
+async fn read_json(mut response: reqwest::Response) -> Result<Value, String> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| "无法读取 glab 响应")? {
         if bytes.len().saturating_add(chunk.len()) > 8 * 1024 * 1024 {
@@ -247,6 +252,27 @@ pub(crate) async fn request(
     body: Option<Value>,
     credential: &HeaderValue,
 ) -> Result<reqwest::Response, String> {
+    build_request(base, endpoint, body, credential)?
+        .send()
+        .await
+        .map_err(|error| {
+            match State::transport(&error) {
+                State::Certificate => "glab 无法验证 GitLab 证书，请检查证书信任设置",
+                State::Proxy => "代理连接失败，请检查代理设置",
+                State::Timeout => "glab 请求超时",
+                State::Network => "glab 无法连接 GitLab，请检查实例地址、网络和代理",
+                _ => "无法读取 glab 响应",
+            }
+            .to_string()
+        })
+}
+
+fn build_request(
+    base: &Url,
+    endpoint: &str,
+    body: Option<Value>,
+    credential: &HeaderValue,
+) -> Result<reqwest::RequestBuilder, String> {
     let request_url = base
         .join(&format!("api/v4/{}", endpoint.trim_start_matches('/')))
         .map_err(|_| "无法读取 glab 响应")?;
@@ -274,16 +300,46 @@ pub(crate) async fn request(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    request.send().await.map_err(|error| {
-        {
-            if error.is_timeout() {
-                "glab 请求超时"
-            } else {
-                "glab 无法连接 GitLab，请检查实例地址、网络和代理"
-            }
+    Ok(request)
+}
+
+pub async fn check_account(instance: &str) -> Result<AccountCheck, String> {
+    let base = cli_endpoint(instance)?;
+    let failed = |state| Ok(AccountCheck { login: None, state });
+    let credential = match credential(&base).await {
+        Ok(value) => value,
+        Err(message) if message == LOGIN_REQUIRED => return failed(State::Login),
+        Err(message) => return failed(State::diagnostic(&message)),
+    };
+    check_user(build_request(&base, "user", None, &credential)?).await
+}
+
+async fn check_user(request: reqwest::RequestBuilder) -> Result<AccountCheck, String> {
+    let failed = |state| Ok(AccountCheck { login: None, state });
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => return failed(State::transport(&error)),
+    };
+    match response.status().as_u16() {
+        200 => {
+            let user = read_json(response).await?;
+            let login = user["username"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .ok_or("无法确认 glab 登录账号")?;
+            Ok(AccountCheck {
+                login: Some(login.into()),
+                state: State::Ready,
+            })
         }
-        .to_string()
-    })
+        401 => failed(State::Unauthorized),
+        403 => failed(State::Forbidden),
+        429 => failed(State::RateLimit),
+        407 => failed(State::Proxy),
+        500..=599 => failed(State::Service),
+        300..=399 => Err("GitLab 地址发生重定向，请更新实例或仓库地址后重试".into()),
+        _ => failed(State::Unknown),
+    }
 }
 
 #[tauri::command]
@@ -353,6 +409,51 @@ mod tests {
             "https://*.example",
         ] {
             assert!(cli_endpoint(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn check_user_keeps_network_auth_and_permissions_distinct() {
+        use std::io::{Read, Write};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        for (code, expected) in [
+            (200, State::Ready),
+            (401, State::Unauthorized),
+            (403, State::Forbidden),
+            (407, State::Proxy),
+            (429, State::RateLimit),
+            (503, State::Service),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/api/v4/user", listener.local_addr().unwrap());
+            let worker = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buffer = [0; 4096];
+                let _ = socket.read(&mut buffer).unwrap();
+                let body = r#"{"username":"fixture"}"#;
+                write!(
+                    socket,
+                    "HTTP/1.1 {code} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let result = runtime.block_on(check_user(client.get(&url))).unwrap();
+            worker.join().unwrap();
+            assert_eq!(result.state, expected);
+            assert_eq!(result.login.as_deref(), (code == 200).then_some("fixture"));
+            let offline = runtime
+                .block_on(async { client.get(&url).send().await })
+                .unwrap_err();
+            assert_eq!(State::transport(&offline), State::Network, "{offline:?}");
         }
     }
 

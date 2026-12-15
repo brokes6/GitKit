@@ -1,6 +1,7 @@
 mod git;
 mod glab;
 mod gh;
+mod connection;
 mod github_reviews;
 mod daily_check;
 mod github_token;
@@ -71,9 +72,10 @@ pub fn run() {
             merge_requests::mr_participant_candidates,
             merge_requests::mr_update_participants,
             merge_requests::mr_open,
-            gh::gh_accounts,
+            connection::check_cli_instance,
             github_reviews::github_review_configure,
             github_reviews::github_review_inbox,
+            github_reviews::github_review_retry,
             glab::glab_account,
             glab::glab_account_identity,
             glab::glab_set_git_instances,

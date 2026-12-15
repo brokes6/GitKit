@@ -311,10 +311,12 @@ fn invalid_response() -> ApiError {
 
 fn network_error(error: reqwest::Error) -> ApiError {
     // reqwest errors may contain URLs, credentials, or server response bodies.
-    if error.is_timeout() {
-        ApiError::new("timeout", "GitLab 请求超时，请稍后重试")
-    } else {
-        ApiError::new("network", "无法连接 GitLab，请检查网络与实例地址")
+    use crate::connection::State;
+    match State::transport(&error) {
+        State::Certificate => ApiError::new("network", "证书验证失败，请检查证书信任设置。"),
+        State::Proxy => ApiError::new("network", "代理连接失败，请检查代理设置"),
+        State::Timeout => ApiError::new("timeout", "GitLab 请求超时，请稍后重试"),
+        _ => ApiError::new("network", "无法连接 GitLab，请检查网络与实例地址"),
     }
 }
 

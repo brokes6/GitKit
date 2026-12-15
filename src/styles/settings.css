@@ -378,3 +378,26 @@
 .gk-background-range { display: inline-flex; align-items: center; gap: 8px; }
 .gk-background-range input { width: clamp(68px, 14vw, 144px); accent-color: var(--gks-accent); }
 .gk-background-range output { min-width: 4ch; font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Host settings and the matching CLI identities share one card. */
+.gk-instance-fields { display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; }
+.gk-instance-fields > label { min-width: 0; }
+.gk-instance-top, .gk-instance-user, .gk-instance-actions { display: flex; align-items: center; gap: 10px; }
+.gk-instance-top { padding: 14px 16px; }
+.gk-instance-actions { gap: 4px; }
+.gk-instance-symbol { display: grid; place-items: center; flex: none; width: 34px; height: 34px; color: var(--gks-accent-fg); background: var(--gks-accent-bg); border-radius: 10px; }
+.gk-instance-tag { font-size: 11px; font-weight: 500; background: var(--gks-input-bg); color: var(--gks-secondary); border-radius: 5px; padding: 0 6px; }
+.gk-instance-user { padding: 12px 16px; border-top: 1px solid var(--gks-border); }
+.gk-instance-user strong { font-size: 12px; }
+.gk-instance-state { display: flex; align-items: baseline; gap: 6px; font-size: 12px; line-height: 18px; color: var(--gks-muted); overflow-wrap: anywhere; }
+.gk-instance-state::before { content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; align-self: flex-start; margin-top: 6px; background: currentColor; }
+.gk-instance-state[data-tone="ready"] { color: var(--gks-green); }
+.gk-instance-state[data-tone="warning"] { color: var(--gks-amber); }
+.gk-instance-state[data-tone="invalid"] { color: var(--gks-red); }
+@container (max-width: 430px) {
+  .gk-instance-user, .gk-instance-top { flex-wrap: wrap; }
+  .gk-instance-user > div:first-child { flex-basis: 100%; }
+  .gk-instance-top > .gk-instance-actions { margin-left: auto; }
+  .gk-instance-top > div:nth-child(2) { flex-basis: calc(100% - 48px); }
+  .gk-instance-fields { grid-template-columns: 1fr; }
+}
