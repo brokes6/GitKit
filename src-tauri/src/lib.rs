@@ -76,7 +76,7 @@ pub fn run() {
             github_reviews::github_review_inbox,
             glab::glab_account,
             glab::glab_account_identity,
-            glab::glab_set_git_instance,
+            glab::glab_set_git_instances,
             git::push_request_branch,
             daily_check::daily_check_snapshot,
             daily_check::daily_check_configure,

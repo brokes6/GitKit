@@ -337,10 +337,11 @@ export async function cloneRepo(
   token: string | undefined,
   onProgress: (p: CloneProgress) => void,
   ghAccount?: GhAccount,
+  glabInstance?: string,
 ): Promise<string> {
   const channel = new Channel<CloneProgress>();
   channel.onmessage = onProgress;
-  return invoke<string>("git_clone", { url, dest, ghAccount, token: token ?? null, onProgress: channel });
+  return invoke<string>("git_clone", { url, dest, ghAccount, glabInstance, token: token ?? null, onProgress: channel });
 }
 
 export async function loadBranches(path: string, includeRemote = false): Promise<Branch[]> {

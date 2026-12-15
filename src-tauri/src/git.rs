@@ -3884,6 +3884,7 @@ pub async fn git_clone(
     dest: String,
     token: Option<String>,
     gh_account: Option<GhAccount>,
+    glab_instance: Option<String>,
     on_progress: tauri::ipc::Channel<CloneProgress>,
 ) -> Result<String, String> {
     run_blocking(move || {
@@ -3904,13 +3905,18 @@ pub async fn git_clone(
         let mut cmd = command("git");
         cmd.env("GIT_TERMINAL_PROMPT", "0");
         cmd.env("PATH", augmented_path());
-        configure_git_auth(&mut cmd, gh_account.as_ref());
-        if gh_account.is_none() {
-            if let Some(token) = token.filter(|t| !t.is_empty()) {
-                cmd.env("GITKIT_GL_TOKEN", token);
-                cmd.arg("-c").arg("credential.helper=").arg("-c")
-                    .arg(r#"credential.helper=!f() { echo username=oauth2; echo "password=$GITKIT_GL_TOKEN"; }; f"#);
-            }
+        if let Some(instance) = glab_instance {
+            crate::glab::configure_clone_helper(&mut cmd, &url, &instance)?;
+        } else if let Some(account) = gh_account {
+            account.configure_git(&mut cmd);
+        } else if let Some(token) = token.filter(|t| !t.is_empty()) {
+            let origin = reqwest::Url::parse(&url).ok()
+                .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|host| !host.contains('*')))
+                .ok_or("请填写仓库地址")?.origin().ascii_serialization();
+            cmd.env("GITKIT_GL_TOKEN", token);
+            cmd.arg("-c").arg(format!("credential.{origin}.helper="))
+                .arg("-c").arg(format!("http.{origin}.followRedirects=false"))
+                .arg("-c").arg(format!(r#"credential.{origin}.helper=!f() {{ test "$1" = get || return 0; printf 'username=oauth2\npassword=%s\n' "$GITKIT_GL_TOKEN"; }}; f"#));
         }
         cmd.args(["clone", "--progress", &url, &target_str]);
         cmd.stdout(std::process::Stdio::null());

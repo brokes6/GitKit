@@ -53,7 +53,7 @@ GitKit is built with **Tauri v2, Rust, React, and TypeScript**. It uses the syst
 ### Accounts and desktop preferences
 
 - Link GitHub or GitHub Enterprise accounts through the GitHub CLI (`gh`). In Settings → GitHub integration, confirm the instance, sign in through your browser if prompted, then select an account. Each project can remember its own account.
-- Connect a GitLab instance through the GitLab CLI (`glab`) in Settings → GitLab integration.
+- Connect multiple GitLab instances with `glab` in Settings → GitLab integration, one per hostname. Git matches the repository's protocol, hostname, and port. SSH uses your local keys. When cloning, you can connect a new instance or select another server and review the destination URL. The inbox and notifications sync one selected instance at a time.
 - Preview merge conflicts before creating a GitHub pull request or GitLab merge request. When a local repository has no remote, create a GitHub or GitLab repository and connect it. If there are no commits yet, commit files locally before pushing.
 - Choose English or Simplified Chinese, six color palettes, and light, dark, or system appearance.
 - Save multiple commit identities and per-project choices without changing global Git identity settings. GitKit also remembers window geometry, respects reduced-motion preferences, checks Git / Git LFS dependencies, and supports signed in-app updates.

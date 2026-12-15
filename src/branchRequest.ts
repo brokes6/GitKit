@@ -27,9 +27,47 @@ export function glabLoginCommand(instance: string): string | null {
   } catch { return null; }
 }
 
-export function readGlabInstance(): string {
+const GLAB_INSTANCES = "gitkit.glab.instances";
+const LEGACY_INSTANCE = "gitkit.glab.instance";
+
+// The first origin owns the inbox. Git operations always match the remote independently.
+export function readGlabInstances(): string[] {
   try {
-    const url = new URL(localStorage.getItem("gitkit.glab.instance") || "");
-    return ["http:", "https:"].includes(url.protocol) && url.href === url.origin + "/" ? url.origin : "";
-  } catch { return ""; }
+    const saved = localStorage.getItem(GLAB_INSTANCES);
+    const rows: unknown = saved == null ? [localStorage.getItem(LEGACY_INSTANCE)] : JSON.parse(saved);
+    if (!Array.isArray(rows)) return [];
+    const origins = new Map<string, string>();
+    for (const row of rows) {
+      if (typeof row !== "string" || !glabLoginCommand(row)) continue;
+      const url = new URL(row);
+      if (!origins.has(url.hostname)) origins.set(url.hostname, url.origin);
+    }
+    return [...origins.values()];
+  } catch { return []; }
+}
+
+export function saveGlabInstances(instances: string[]) {
+  localStorage.setItem(GLAB_INSTANCES, JSON.stringify(instances));
+  localStorage.removeItem(LEGACY_INSTANCE);
+  window.dispatchEvent(new Event("gitkit-credentials-changed"));
+}
+
+export function matchGlabInstance(remoteUrl: string, instances = readGlabInstances()): string | undefined {
+  if (/^https?:\/\//i.test(remoteUrl)) {
+    try {
+      const origin = new URL(remoteUrl).origin;
+      return instances.find(instance => instance === origin);
+    } catch { return undefined; }
+  }
+  return instances.find(instance => requestRepository(remoteUrl, instance));
+}
+
+/** An explicit server change keeps only the project path, never user info or query parameters. */
+export function glabCloneTarget(remote: string, selected?: string) {
+  try {
+    const url = new URL(remote);
+    if (!/^https?:$/.test(url.protocol) || !glabLoginCommand(selected ?? url.origin) || !requestRepository(remote, url.origin)) return null;
+    const origin = selected ? new URL(selected).origin : url.origin;
+    return { origin, url: selected ? origin + url.pathname : remote };
+  } catch { return null; }
 }

@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub(crate) fn cli_endpoint(instance: &str) -> Result<Url, String> {
     let url = Url::parse(instance).map_err(|_| "请输入 GitLab 的 HTTP 或 HTTPS 实例地址")?;
     if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
+        || url.host_str().is_none_or(|host| host.contains('*'))
         || url.path() != "/"
         || !url.username().is_empty()
         || url.password().is_some()
@@ -20,47 +20,68 @@ pub(crate) fn cli_endpoint(instance: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-static GIT_INSTANCE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+static GIT_INSTANCES: std::sync::RwLock<Vec<Url>> = std::sync::RwLock::new(Vec::new());
 
 #[tauri::command]
-pub fn glab_set_git_instance(instance_url: String) -> Result<(), String> {
-    let instance = if instance_url.is_empty() {
-        None
-    } else {
-        Some(cli_endpoint(&instance_url)?.origin().ascii_serialization())
-    };
-    *GIT_INSTANCE.write().map_err(|_| "无法更新 glab 连接")? = instance;
+pub fn glab_set_git_instances(instance_urls: Vec<String>) -> Result<(), String> {
+    let mut instances: Vec<Url> = Vec::new();
+    for origin in instance_urls {
+        let url = cli_endpoint(&origin)?;
+        if instances.iter().any(|other| other.host() == url.host()) {
+            return Err("同一主机只能连接一个 glab 实例".into());
+        }
+        instances.push(url);
+    }
+    *GIT_INSTANCES.write().map_err(|_| "无法更新 glab 连接")? = instances;
     Ok(())
 }
 
 pub(crate) fn configure_git_helper(cmd: &mut std::process::Command) {
-    let Ok(instance) = GIT_INSTANCE.read() else {
+    if let Ok(instances) = GIT_INSTANCES.read() {
+        configure_helpers(cmd, &instances);
+    }
+}
+
+pub(crate) fn configure_clone_helper(
+    cmd: &mut std::process::Command,
+    remote: &str,
+    instance: &str,
+) -> Result<(), String> {
+    let url = cli_endpoint(instance)?;
+    if Url::parse(remote).map(|remote| remote.origin()).ok() != Some(url.origin()) {
+        return Err("仓库地址与所选 GitLab 实例不匹配".into());
+    }
+    configure_helpers(cmd, &[url]);
+    Ok(())
+}
+
+fn configure_helpers(cmd: &mut std::process::Command, instances: &[Url]) {
+    if instances.is_empty() {
         return;
-    };
-    let Some(origin) = instance.as_deref() else {
-        return;
-    };
-    // glab stores accounts by bare hostname. Git selects this helper by the
-    // full origin first, so custom ports never match an unrelated remote.
-    let Ok(url) = Url::parse(origin) else { return };
-    let Some(host) = url.host_str() else { return };
-    cmd.env("GITKIT_GLAB_HOST", host);
-    cmd.arg("-c").arg(format!("credential.{origin}.helper="));
-    cmd.arg("-c").arg(format!(
-        r#"credential.{origin}.helper=!f() {{
-        if test "$1" = get; then
-            while IFS= read -r line; do
-                case "$line" in
-                    host=*) printf 'host=%s\n' "$GITKIT_GLAB_HOST" ;;
-                    *) printf '%s\n' "$line" ;;
-                esac
-            done | glab auth git-credential get
-        fi
-    }}; f"#
-    ));
-    cmd.arg("-c")
-        .arg(format!("http.{origin}.followRedirects=false"));
+    }
     clean_environment(cmd);
+    // A single fetch can contact several remotes. Git matches the full origin,
+    // then each helper uses its own bare hostname for glab's credential store.
+    for (index, url) in instances.iter().enumerate() {
+        let origin = url.origin().ascii_serialization();
+        let Some(host) = url.host_str() else { continue };
+        cmd.env(format!("GITKIT_GLAB_HOST_{index}"), host);
+        cmd.arg("-c").arg(format!("credential.{origin}.helper="));
+        cmd.arg("-c").arg(format!(
+            r#"credential.{origin}.helper=!f() {{
+            if test "$1" = get; then
+                while IFS= read -r line; do
+                    case "$line" in
+                        host=*) printf 'host=%s\n' "$GITKIT_GLAB_HOST_{index}" ;;
+                        *) printf '%s\n' "$line" ;;
+                    esac
+                done | glab auth git-credential get
+            fi
+        }}; f"#
+        ));
+        cmd.arg("-c")
+            .arg(format!("http.{origin}.followRedirects=false"));
+    }
 }
 
 fn clean_environment(cmd: &mut std::process::Command) {
@@ -329,8 +350,88 @@ mod tests {
             "https://git.example/path",
             "https://user@git.example",
             "https://git.example?x=1",
+            "https://*.example",
         ] {
             assert!(cli_endpoint(bad).is_err());
         }
+    }
+
+    #[test]
+    fn clone_rejects_a_different_origin() {
+        for remote in [
+            "https://other.test/team/repo",
+            "http://first.test/team/repo",
+            "https://first.test:8443/team/repo",
+            "git@first.test:team/repo",
+        ] {
+            let mut cmd = std::process::Command::new("git");
+            assert!(configure_clone_helper(&mut cmd, remote, "https://first.test").is_err());
+            assert!(cmd.get_args().next().is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_selects_the_right_glab_host_per_remote() {
+        use std::{fs, io::Write, os::unix::fs::PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("gitkit-glab-helper-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("glab");
+        fs::write(
+            &stub,
+            r#"#!/bin/sh
+test "$*" = "auth git-credential get" && test -z "$GITLAB_TOKEN" || exit 1
+while IFS= read -r line; do
+    case "$line" in host=*) host=${line#host=} ;; esac
+done
+printf 'username=%s\npassword=fixture\n' "$host"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+        let instances = [
+            cli_endpoint("https://first.test").unwrap(),
+            cli_endpoint("http://second.test:8080").unwrap(),
+        ];
+        let fill = |url: &str| {
+            let mut git = std::process::Command::new("git");
+            git.current_dir(&dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env_remove("GIT_ASKPASS")
+                .env_remove("SSH_ASKPASS")
+                .env("GITLAB_TOKEN", "ambient-fixture")
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.display()));
+            configure_helpers(&mut git, &instances);
+            let mut child = git
+                .args(["credential", "fill"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "url={url}\n").unwrap();
+            child.wait_with_output().unwrap()
+        };
+        for (url, user) in [
+            ("https://first.test/group/repo.git", "first.test"),
+            ("http://second.test:8080/sub/team/repo.git", "second.test"),
+        ] {
+            let output = fill(url);
+            assert!(output.status.success(), "{:?}", output.stderr);
+            assert!(String::from_utf8(output.stdout)
+                .unwrap()
+                .contains(&format!("username={user}\npassword=fixture")));
+        }
+        for url in [
+            "http://first.test/group/repo",
+            "https://first.test:8443/group/repo",
+            "http://second.test/group/repo",
+            "https://other.test/group/repo",
+        ] {
+            assert!(!fill(url).status.success(), "{url}");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

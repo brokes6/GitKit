@@ -26,6 +26,8 @@
   "GitKit 通知已可用": "GitKit notifications are working",
   "GitLab 指派检查超时": "The GitLab assignment check timed out.",
   "无法读取 glab 响应": "Could not read the glab response",
+  "同一主机只能连接一个 glab 实例": "Only one glab instance can be connected per host.",
+  "仓库地址与所选 GitLab 实例不匹配": "The repository URL does not match the selected GitLab instance.",
   "无法更新 glab 连接": "Could not update the glab connection",
   "无法为包含换行符的路径创建忽略规则": "Cannot create an ignore rule for a path containing a newline",
   "只能忽略当前未跟踪的文件，请刷新后重试": "Only untracked files can be ignored. Refresh and try again.",

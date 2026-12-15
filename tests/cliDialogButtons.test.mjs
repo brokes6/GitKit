@@ -12,7 +12,7 @@ function buttons(platform) {
   const actions = [];
   const tree = runInNewContext(source + '\nCliConnectDialog({ provider: "GitLab", initialUrl: "https://gitlab.com", onClose: () => actions.push("close") })', {
     navigator: { platform }, actions, URL, tx: x => x, tf: x => x,
-    glabLoginCommand: () => "glab auth login", useState: value => [value, () => {}],
+    glabLoginCommand: () => "glab auth login", readGlabInstances: () => [], useState: value => [value, () => {}],
     useRef: current => ({ current }), useLayoutEffect() {}, useEffect() {}, useCallback: fn => fn,
     invoke: () => { actions.push("verify"); return new Promise(() => {}); },
     SettingsFormDialog: "dialog", TerminalSquare: "icon",

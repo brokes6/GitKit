@@ -6,7 +6,7 @@ import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, use
 import { createPortal } from "react-dom";
 import { Toaster } from "sonner";
 import { toast } from "./toast";
-import { requestRepository, readGlabInstance, glabLoginCommand } from "./branchRequest";
+import { requestRepository, readGlabInstances, saveGlabInstances, matchGlabInstance, glabCloneTarget, glabLoginCommand } from "./branchRequest";
 import { useBranchRequest, type RequestConnection } from "./useBranchRequest";
 import { copyWithToast } from "./clipboard";
 import { isTopDialog, useDialogFocus } from "./dialogFocus";
@@ -2055,8 +2055,9 @@ interface CreatedRemote {
 }
 function loadRepoAccounts(): RepoAccount[] {
   const accounts: RepoAccount[] = loadGithubAccounts().map((account) => ({ ...account, provider: "github" }));
-  const instance = readGlabInstance();
-  if (instance) accounts.push({ url: instance, login: "", id: "gitlab", label: "", provider: "gitlab" });
+  for (const url of readGlabInstances()) {
+    accounts.push({ url, login: "", id: `gitlab:${url}`, label: "", provider: "gitlab" });
+  }
   return accounts;
 }
 function githubCandidates(remoteUrl: string): GithubAccount[] {
@@ -2623,7 +2624,8 @@ function AccountPickerDialog({ action, accounts, canRemember, onPick, onCancel }
 
 // ─── CloneDialog (clone a remote repo over http(s)/ssh into a local folder) ──
 
-function CloneDialog({ onClose, onDone }: {
+function CloneDialog({ instances, onClose, onDone }: {
+  instances: string[];
   onClose: () => void;
   onDone: (path: string) => void;
 }) {
@@ -2635,10 +2637,16 @@ function CloneDialog({ onClose, onDone }: {
   const [prog, setProg] = useState<CloneProgress | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
+  const [choice, setChoice] = useState("");
+  const [connecting, setConnecting] = useState("");
   const trimmedUrl = url.trim();
   const isHttp = /^https?:\/\//i.test(trimmedUrl);
-  const viaGlab = !!requestRepository(trimmedUrl, readGlabInstance());
-  const accounts = viaGlab || !isHttp ? [] : githubCandidates(trimmedUrl);
+  const matched = isHttp ? matchGlabInstance(trimmedUrl, instances) : undefined;
+  const selected = instances.includes(choice) ? choice : undefined;
+  const target = glabCloneTarget(trimmedUrl, selected);
+  const cloneUrl = target?.url ?? trimmedUrl;
+  const viaGlab = choice === "git" ? undefined : selected ?? matched;
+  const accounts = matched || !isHttp ? [] : githubCandidates(trimmedUrl);
   const [cloneAccountId, setCloneAccountId] = useState("");
   const ghAccount = accounts.find(a => a.id === cloneAccountId) ?? accounts[0];
   const githubRemote = !!ghAccount || !!requestRepository(trimmedUrl, "https://github.com");
@@ -2647,8 +2655,8 @@ function CloneDialog({ onClose, onDone }: {
     /^(https?|ssh|git):\/\//i.test(trimmedUrl) ||
     /^[\w.-]+@[\w.-]+:/.test(trimmedUrl) ||
     /\.git$/i.test(trimmedUrl);
-  const name = trimmedUrl ? repoNameFromUrl(trimmedUrl) : "";
-  const canSubmit = !!trimmedUrl && looksValid && !!dest && !busy;
+  const name = cloneUrl ? repoNameFromUrl(cloneUrl) : "";
+  const canSubmit = !!trimmedUrl && looksValid && !!dest && !busy && !connecting && (!selected || !!target);
 
   const pickDest = async () => {
     if (busy) return;
@@ -2663,7 +2671,7 @@ function CloneDialog({ onClose, onDone }: {
     setProg({ phase: tx("准备克隆"), percent: null, raw: "" });
     const tok = isHttp && !viaGlab && !githubRemote ? token.trim() : undefined;
     try {
-      const path = await cloneRepo(trimmedUrl, dest, tok, (p) => setProg(p), ghAccount);
+      const path = await cloneRepo(cloneUrl, dest, tok, (p) => setProg(p), ghAccount, viaGlab);
       toast.success(tf("已克隆仓库：{0}", name), { description: path });
       onDone(path); // parent opens it as a project & closes the dialog
     } catch (e) {
@@ -2692,7 +2700,9 @@ function CloneDialog({ onClose, onDone }: {
   return (
     <Modal title={tx("克隆仓库")} Icon={Cloud} onClose={busy ? () => {} : onClose} width={480} footer={cancelFooter}>
       <Field label={tx("仓库地址（HTTP 或 SSH）")}>
-        <input autoFocus value={url} onChange={(e) => setUrl(e.target.value)} disabled={busy}
+        <input autoFocus value={url} onChange={(e) => {
+          setUrl(e.target.value); setChoice(""); setToken(""); setCloneAccountId(""); setErr(null);
+        }} disabled={busy}
           onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
           placeholder={tx("https://github.com/user/repo.git 或 git@github.com:user/repo.git")}
           className="text-xs px-2.5 py-2 outline-none font-mono w-full"
@@ -2722,6 +2732,27 @@ function CloneDialog({ onClose, onDone }: {
         <select value={ghAccount.id} disabled={busy} onChange={e => setCloneAccountId(e.target.value)} className="gk-settings-input">
           {accounts.map(a => <option key={a.id} value={a.id}>@{a.login}</option>)}
         </select>
+      </Field>}
+      {target && !githubRemote && <Field label={tx("GitLab 实例")}>
+        <div className="flex items-center gap-2">
+          <select aria-label={tx("GitLab 实例")} value={choice} disabled={busy}
+            onChange={e => { setChoice(e.target.value); setToken(""); setErr(null); }}
+            className="min-w-0 flex-1 text-xs px-2.5 py-2 outline-none" style={dlgCtl(t)}>
+            <option value="">{matched ? tf("自动匹配 · {0}", matched) : tx("自动匹配 · 未连接此地址")}</option>
+            {instances.map(instance => <option key={instance} value={instance}>{instance}</option>)}
+            <option value="git">{tx("使用 Git 凭据或访问令牌")}</option>
+          </select>
+          <button type="button" disabled={busy} className="shrink-0 text-xs font-semibold"
+            style={{ color: t.accentFg }} {...(busy ? {} : press(() => setConnecting(target.origin)))}>
+            {instances.includes(target.origin) ? tx("重新连接") : tx("连接此 GitLab")}
+          </button>
+        </div>
+        {selected && selected !== matched && <span role="status" className="text-[11px] break-all" style={{ color: t.textSec }}>
+          {tf("将从所选实例克隆：{0}", cloneUrl)}
+        </span>}
+        {target.origin.startsWith("http:") && <span className="text-[11px]" style={{ color: t.textMuted }}>
+          {tx("HTTP 连接未加密，建议使用 HTTPS 或 SSH。")}
+        </span>}
       </Field>}
       {isHttp && !viaGlab && !githubRemote && (
         <Field label={tx("访问令牌（可选，私有仓库需要）")}>
@@ -2754,9 +2785,20 @@ function CloneDialog({ onClose, onDone }: {
       {err && !busy && (
         <div className="flex items-start gap-1.5 text-[11px]" style={{ color: t.red }}>
           <AlertTriangle size={13} className="flex-shrink-0 mt-px" />
-          <span className="min-w-0 break-words">{translateNativeMessage(err)}</span>
+          <span className="min-w-0 break-words">
+            {target && !githubRemote && err.includes("terminal prompts disabled") &&
+              <span className="block font-semibold">{viaGlab
+                ? tx("未获取到可用的 glab 凭据，请重新连接此实例。")
+                : tx("Git 未提供可用凭据。如果这是 GitLab 仓库，请连接此实例。")}</span>}
+            {translateNativeMessage(err)}
+          </span>
         </div>
       )}
+      <DialogPresence>{connecting ? <CliConnectDialog provider="GitLab" initialUrl={connecting} fixedInstance
+        onClose={() => setConnecting("")} onConnected={origin => {
+          connectGlabInstance(origin);
+          setChoice(selected ?? ""); setToken(""); setErr(null);
+        }} /> : null}</DialogPresence>
     </Modal>
   );
 }
@@ -3646,7 +3688,8 @@ function cliButtonPress(action: () => void): React.ButtonHTMLAttributes<HTMLButt
 
 type CliStep = "instance" | "login" | "checking" | "failed" | "select" | "connected";
 
-function CliConnectDialog({ provider, initialUrl, initialLogin, onClose, onConnected }: {
+function CliConnectDialog({ provider, initialUrl, initialLogin, fixedInstance, onClose, onConnected }: {
+  fixedInstance?: boolean;
   provider: "GitHub" | "GitLab"; initialUrl: string; initialLogin?: string; onClose: () => void; onConnected: (origin: string, login: string) => void;
 }) {
   const github = provider === "GitHub";
@@ -3724,6 +3767,10 @@ function CliConnectDialog({ provider, initialUrl, initialLogin, onClose, onConne
       setError(github ? tx("请输入 GitHub 的 HTTPS 根地址") : tx("请输入 GitLab 的 HTTP 或 HTTPS 根地址，可包含端口。"));
       return;
     }
+    if (!github && readGlabInstances().some(url => url !== origin && new URL(url).hostname === new URL(origin).hostname)) {
+      setError(tx("此主机已连接其他协议或端口，请先断开原实例。"));
+      return;
+    }
     void verify();
   };
   return <SettingsFormDialog title={tf("连接 {0}", cli)} Icon={TerminalSquare} onClose={close} width={480}>
@@ -3736,7 +3783,7 @@ function CliConnectDialog({ provider, initialUrl, initialLogin, onClose, onConne
     })}</ol>
     {step === "instance" ? <form noValidate className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); next(); }}>
       <label className="gk-settings-field">{tf("{0} 实例地址", provider)}
-        <input type="url" required autoFocus value={draft} onChange={event => { setDraft(event.target.value); setError(""); }}
+        <input type="url" required autoFocus readOnly={fixedInstance} value={draft} onChange={event => { setDraft(event.target.value); setError(""); }}
           placeholder={github ? "https://github.com" : "https://gitlab.com"} className="gk-settings-input" aria-invalid={!!error}
           aria-describedby={error ? "glab-instance-error" : undefined} />
       </label>
@@ -3901,23 +3948,20 @@ function CliIntegrationCard({ title, description, children }: {
   </SettingsGroup></section>;
 }
 
-function GlabSettings() {
+function connectGlabInstance(origin: string) {
+  const instances = readGlabInstances();
+  const next = instances.includes(origin) ? instances : [...instances, origin];
+  saveGlabInstances(next);
+  return next;
+}
+
+function GlabInstanceRow({ instance, onReconnect, onDisconnect }: {
+  instance: string; onReconnect: () => void; onDisconnect: () => void;
+}) {
   const t = useTheme();
-  const [instance, setInstance] = useState(readGlabInstance);
-  const [open, setOpen] = useState(false);
   const [account, setAccount] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [revision, setRevision] = useState(0);
-  const save = useCallback((value: string) => {
-    localStorage.setItem("gitkit.glab.instance", value);
-    setAccount(null);
-    setError("");
-    setInstance(value);
-    setRevision(n => n + 1);
-    window.dispatchEvent(new Event("gitkit-credentials-changed"));
-  }, []);
   useEffect(() => {
-    if (!instance) return;
     let version = 0;
     const verify = () => {
       const request = ++version;
@@ -3934,20 +3978,49 @@ function GlabSettings() {
     verify();
     window.addEventListener("focus", verify);
     return () => { version++; window.removeEventListener("focus", verify); };
-  }, [instance, revision]);
+  }, [instance]);
 
-  return <CliIntegrationCard title={tx("GitLab 集成")} description={tx("收件箱、合并请求和 HTTPS Git 操作共用 glab 登录。")}>
-    {instance ? <SettingsRow label={account ? `@${account}` : new URL(instance).host}
-      description={<>{account && <span style={{ color: t.green }}>{tf("已通过 glab 连接 @{0}", account)} · {new URL(instance).host}</span>}
-        {!account && !error && <span role="status">{tx("正在验证 glab 账号…")}</span>}</>}>
-      <button type="button" className="gk-settings-secondary" onClick={() => setOpen(true)}>{tx("重新连接")}</button>
-      <button type="button" className="gk-settings-quiet"
-        onClick={() => { try { save(""); } catch (cause) { setError(String(cause)); } }}>{tx("断开 CLI 连接")}</button>
-    </SettingsRow> : <div className="flex flex-wrap gap-2">
-      <button type="button" className="gk-settings-secondary" onClick={() => setOpen(true)}>{tx("连接 glab")}</button>
-    </div>}
-    {error && <p role="alert" className="gk-settings-error">{error}</p>}
-    <DialogPresence>{open ? <CliConnectDialog provider="GitLab" initialUrl={instance || loadConn("gitkit.gitlab").url || "https://gitlab.com"} onClose={() => setOpen(false)} onConnected={save} /> : null}</DialogPresence>
+  return <SettingsRow label={instance} description={account
+    ? <span style={{ color: t.green }}>{tf("已通过 glab 连接 @{0}", account)}</span>
+    : error ? <span role="alert" className="gk-settings-error">{error}</span>
+    : <span role="status">{tx("正在验证 glab 账号…")}</span>}>
+    <button type="button" className="gk-settings-secondary" onClick={onReconnect}>{tx("重新连接")}</button>
+    <button type="button" className="gk-settings-quiet" onClick={onDisconnect}>{tx("断开 CLI 连接")}</button>
+  </SettingsRow>;
+}
+
+function GlabSettings() {
+  const [instances, setInstances] = useState(readGlabInstances);
+  const [editing, setEditing] = useState("");
+  const [revision, setRevision] = useState(0);
+  const persist = (next: string[]) => {
+    try { saveGlabInstances(next); setInstances(next); }
+    catch (cause) { toast.error(String(cause)); }
+  };
+  return <CliIntegrationCard title={tx("GitLab 集成")} description={tx("Git 操作和合并请求按仓库地址匹配实例。收件箱和通知一次同步一个实例。")}>
+    {instances.map(instance => <GlabInstanceRow key={instance + ":" + revision} instance={instance}
+      onReconnect={() => setEditing(instance)}
+      onDisconnect={() => persist(instances.filter(url => url !== instance))} />)}
+    {instances.length > 1 && <SettingsRow label={tx("收件箱和通知")}>
+      <select className="gk-settings-input max-w-[60%]" aria-label={tx("收件箱和通知")} value={instances[0]}
+        onChange={event => {
+          const selected = event.target.value;
+          persist([selected, ...instances.filter(url => url !== selected)]);
+        }}>
+        {instances.map(url => <option key={url} value={url}>{url}</option>)}
+      </select>
+    </SettingsRow>}
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className="gk-settings-secondary"
+        onClick={() => setEditing((!instances.length && loadConn("gitkit.gitlab").url) || "https://gitlab.com")}>
+        {instances.length ? tx("添加 GitLab 实例") : tx("连接 glab")}
+      </button>
+    </div>
+    <DialogPresence>{editing ? <CliConnectDialog provider="GitLab" initialUrl={editing}
+      onClose={() => setEditing("")} onConnected={origin => {
+        setInstances(connectGlabInstance(origin));
+        setRevision(value => value + 1);
+      }} /> : null}</DialogPresence>
   </CliIntegrationCard>;
 }
 
@@ -5992,7 +6065,7 @@ export default function App() {
     new Promise<{ account: GithubAccount; remember: boolean } | null>(
       (resolve) => setAcctPicker({ action, accounts, canRemember, resolve }));
   const accountOptions = (remoteUrl: string) => {
-    const accounts = requestRepository(remoteUrl, readGlabInstance()) ? [] : githubCandidates(remoteUrl);
+    const accounts = matchGlabInstance(remoteUrl) ? [] : githubCandidates(remoteUrl);
     const key = activeProject?.path ?? "";
     const selected = accounts.length === 1 ? accounts[0] : accounts.find(a => a.id === loadProjectAccountId(key));
     return { accounts, selected, key };
@@ -6323,12 +6396,18 @@ export default function App() {
   const [updateRows, setUpdateRows] = useState<UpdateRow[] | null>(null);
   const [checkFocused, setCheckFocused] = useState(false);
   const [credentialRevision, setCredentialRevision] = useState(0);
-  const glabInstance = readGlabInstance();
+  const glabInstances = useMemo(readGlabInstances, [credentialRevision]);
+  const glabInstance = glabInstances[0] ?? ""; // Only the inbox follows this selection.
+  useEffect(() => {
+    const credentialsChanged = () => setCredentialRevision((n) => n + 1);
+    window.addEventListener("gitkit-credentials-changed", credentialsChanged);
+    return () => window.removeEventListener("gitkit-credentials-changed", credentialsChanged);
+  }, []);
   useEffect(() => {
     if (!isTauri()) return;
-    void invoke("glab_set_git_instance", { instanceUrl: glabInstance })
+    void invoke("glab_set_git_instances", { instanceUrls: glabInstances })
       .catch(error => toast.error(String(error)));
-  }, [glabInstance]);
+  }, [glabInstances]);
   const [mrNotifications, setMrNotifications] = useState(loadMrNotifications);
   const [reviewSound, setReviewSound] = useState(() => loadMrNotifications(REVIEW_SOUND_KEY));
   const [reviewTone, setReviewTone] = useState(loadReviewTone);
@@ -6497,9 +6576,7 @@ export default function App() {
       await refresh();
       if (!disposed && focusRevision === 0) setCheckFocused(true);
     }).catch((error) => { if (!disposed) toast.error(tf("读取窗口状态失败：{0}", error)); });
-    const credentialsChanged = () => setCredentialRevision((n) => n + 1);
-    window.addEventListener("gitkit-credentials-changed", credentialsChanged);
-    return () => { disposed = true; unlisteners.forEach((unlisten) => unlisten()); window.removeEventListener("gitkit-credentials-changed", credentialsChanged); };
+    return () => { disposed = true; unlisteners.forEach((unlisten) => unlisten()); };
   }, []);
   const checkProjectsKey = JSON.stringify(projects.filter((project) => project.initialized !== false).map(({ id, name, path }) => ({ id, name, path })));
   useEffect(() => {
@@ -7097,12 +7174,12 @@ export default function App() {
   const accountChoice = prSession?.context === prContext ? prSession.accountId : undefined;
   const prConnection = useMemo<RequestConnection | null>(() => {
     if (!prUrl || !path) return null;
-    const cli = readGlabInstance();
+    const cli = matchGlabInstance(prUrl, glabInstances);
     if (cli && requestRepository(prUrl, cli)) return { provider: "gitlab", instanceUrl: cli, remoteUrl: prUrl, useGlab: true };
     const accounts = githubCandidates(prUrl);
     const account = accounts.find(a => a.id === accountChoice) ?? accounts.find(a => a.id === loadProjectAccountId(path)) ?? (accounts.length === 1 ? accounts[0] : null);
     return account ? { provider: "github", instanceUrl: account.url, ghAccount: account, remoteUrl: prUrl } : null;
-  }, [prUrl, path, accountChoice, credentialRevision]);
+  }, [prUrl, path, accountChoice, credentialRevision, glabInstances]);
   const latestConnection = useRef(prConnection);
   latestConnection.current = prConnection;
   const stillHere = () => currentPRContext.current === prContext && latestConnection.current === prConnection;
@@ -7503,11 +7580,12 @@ export default function App() {
       const url = info.accountUrl ?? "";
       if (info.transport === "ssh") return display(tx("SSH 密钥"));
       if (info.transport === "multiple") return display(tx("多个推送地址，按地址认证"));
-      if (url && requestRepository(url, glabInstance)) {
+      const pushInstance = matchGlabInstance(url, glabInstances);
+      if (pushInstance) {
         display(tx("正在读取 glab 账号…"));
         try {
-          const login = await invoke<string>("glab_account", { instanceUrl: glabInstance });
-          display("@" + login + " · " + new URL(glabInstance).host);
+          const login = await invoke<string>("glab_account", { instanceUrl: pushInstance });
+          display("@" + login + " · " + new URL(pushInstance).host);
         } catch { display(tx("glab 账号未确认")); }
         return;
       }
@@ -7792,7 +7870,7 @@ export default function App() {
         ) : null}</DialogPresence>
 
         <DialogPresence>{cloneOpen ? (
-          <CloneDialog onClose={() => setCloneOpen(false)} onDone={handleCloneDone} />
+          <CloneDialog instances={glabInstances} onClose={() => setCloneOpen(false)} onDone={handleCloneDone} />
         ) : null}</DialogPresence>
 
         <DialogPresence>{tagDialogOpen && activeProject ? (
