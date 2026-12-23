@@ -6,9 +6,9 @@ use serde::Serialize;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushInfo {
-    branch: String,
-    remote: String,
-    destination: Option<String>,
+    pub(super) branch: String,
+    pub(super) remote: String,
+    pub(super) destination: Option<String>,
     // Only an HTTP(S) repository URL without userinfo/query/fragment is sent
     // to the account selector. SSH identities belong to the user's SSH setup.
     account_url: Option<String>,

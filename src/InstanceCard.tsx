@@ -83,9 +83,9 @@ function useInstanceCheck(provider: Provider, url: string) {
   return { rows, checking, error, retry: () => retry.current() };
 }
 
-export function InstanceCard({ provider, url, accounts, onEdit, onConnect, onDisconnect }: {
+export function InstanceCard({ provider, url, accounts, onEdit, onMigrate, onConnect, onDisconnect }: {
   provider: Provider; url: string; accounts: GithubAccount[];
-  onEdit: () => void; onConnect: (account?: GithubAccount) => void; onDisconnect: (account?: GithubAccount) => void;
+  onEdit: () => void; onMigrate?: () => void; onConnect: (account?: GithubAccount) => void; onDisconnect: (account?: GithubAccount) => void;
 }) {
   const { rows, checking, error, retry } = useInstanceCheck(provider, url);
   const profile = readProfile(provider, url);
@@ -106,6 +106,7 @@ export function InstanceCard({ provider, url, accounts, onEdit, onConnect, onDis
         <button type="button" className="gk-settings-quiet" disabled={checking} onClick={retry} title={tx("重新检测")} aria-label={tx("重新检测")}>
           <RefreshCw size={14} className={checking ? "motion-safe:animate-spin" : ""}/></button>
         <button type="button" className="gk-settings-quiet" onClick={onEdit} title={tx("编辑实例")} aria-label={tx("编辑实例")}><Pencil size={14}/></button>
+        {onMigrate && <button type="button" className="gk-settings-secondary" onClick={onMigrate}>{tx("迁移实例")}</button>}
         {github && <button type="button" className="gk-settings-secondary" onClick={() => onConnect()}><Plus size={13}/>{tx("添加账号")}</button>}
       </div>
     </div>

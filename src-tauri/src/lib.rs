@@ -26,6 +26,7 @@ pub fn run() {
             if background { git::suspend_project_watches(window.app_handle()); }
         })
         .setup(|app| {
+            git::mcp::setup(app.handle())?;
             daily_check::setup(app.handle())?;
             merge_requests::setup(app.handle())?;
             // Desktop-only plugins: window-state remembers window geometry
@@ -51,6 +52,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            git::mcp::mcp_sync,
+            git::mcp::mcp_status,
+            git::mcp::mcp_configure,
+            git::mcp::mcp_rotate_token,
+            git::mcp::mcp_token,
             merge_requests::mr_snapshot,
             merge_requests::mr_configure,
             merge_requests::mr_set_notifications,
@@ -169,6 +175,9 @@ pub fn run() {
             git::github_create_repo,
             git::gitlab_create_repo,
             git::git_remote_add,
+            git::migration::preview_migration,
+            git::migration::verify_migration,
+            git::migration::apply_migration,
             git::git_clone,
             git::start_watch,
             git::stop_watch,

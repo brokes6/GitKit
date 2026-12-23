@@ -56,6 +56,7 @@ export interface RepoInfo {
   has_head: boolean;
 }
 export interface WorkingTreeChanged {
+  initialized?: boolean;
   history: boolean;
   path: string;
   paths: string[];

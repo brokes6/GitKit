@@ -1,3 +1,7 @@
+import { AiSettings } from "./AiSettings";
+import { SettingsGroup, SettingsHeader, SettingsRow } from "./SettingsParts";
+import { MigrationPreview, type Migration } from "./MigrationPreview";
+import { backups } from "./migration";
 import { InstanceCard, InstanceFields } from "./InstanceCard";
 import { connectionMessage, instanceName, networkHint, readProfile, saveProfile, type AccountCheck, type InstanceProfile, type Provider } from "./instanceConnection";
 import { BranchSelect } from "./BranchSelect";
@@ -25,7 +29,7 @@ import {
   Layers, ChevronRight, ChevronDown, Copy, Check, GitCommit, FileText, Info,
   Moon, Sun, Monitor, Plus, Minus, X, FolderOpen, ArrowRight,
   EyeOff, Eye, Folder, AlertCircle, AlertTriangle, Cloud, GitBranchPlus, ChevronLeft,
-  Trash2, Users, Bell, Github, Sparkles, Languages, RotateCcw, TerminalSquare,
+  Trash2, Users, Bell, Github, Bot, Sparkles, Languages, RotateCcw, TerminalSquare,
   Tag as TagIcon, Square, DownloadCloud, Pencil, FolderGit2, FolderCheck, Search, MoreHorizontal,
   ArrowDown, ArrowUp, ExternalLink, Maximize2, History, ChevronsUpDown, MessageSquare, Columns3,
 } from "lucide-react";
@@ -1982,13 +1986,15 @@ function setPrefMapEntry(storeKey: string, key: string, value: string): void {
   const m = loadPrefMap(storeKey);
   m[key] = value;
   try { localStorage.setItem(storeKey, JSON.stringify(m)); } catch { /* ignore */ }
-  if (storeKey === "gitkit.projectGithubAccounts") window.dispatchEvent(new Event("gitkit-credentials-changed"));
+  if (storeKey === IDENTITY_PREFS) window.dispatchEvent(new Event("gitkit-identity-changed"));
+  if (storeKey === ACCOUNT_PREFS) window.dispatchEvent(new Event("gitkit-credentials-changed"));
 }
 function deletePrefMapEntry(storeKey: string, key: string): void {
   const m = loadPrefMap(storeKey);
   delete m[key];
   try { localStorage.setItem(storeKey, JSON.stringify(m)); } catch { /* ignore */ }
-  if (storeKey === "gitkit.projectGithubAccounts") window.dispatchEvent(new Event("gitkit-credentials-changed"));
+  if (storeKey === IDENTITY_PREFS) window.dispatchEvent(new Event("gitkit-identity-changed"));
+  if (storeKey === ACCOUNT_PREFS) window.dispatchEvent(new Event("gitkit-credentials-changed"));
 }
 
 const IDENTITY_PREFS = "gitkit.projectIdentities";
@@ -3495,33 +3501,6 @@ function settingsPageStyle(t: ThemeColors): React.CSSProperties {
   } as React.CSSProperties;
 }
 
-function SettingsHeader({ title, description, action }: {
-  title: string; description?: string; action?: React.ReactNode;
-}) {
-  return <header className="gk-settings-page-header">
-    <div className="gk-settings-heading-group">
-      <h2 className="gk-heading gk-settings-heading">{title}</h2>
-      {description && <p className="gk-settings-description">{description}</p>}
-    </div>
-    {action}
-  </header>;
-}
-
-function SettingsGroup({ title, children }: { title: string; children: React.ReactNode }) {
-  return <section className="gk-settings-group">
-    <h3>{title}</h3><div className="gk-settings-sheet">{children}</div>
-  </section>;
-}
-
-function SettingsRow({ label, description, children }: {
-  label: string; description?: React.ReactNode; children: React.ReactNode;
-}) {
-  return <div className="gk-setting-row">
-    <div className="gk-setting-copy"><strong>{label}</strong>{description && <p>{description}</p>}</div>
-    {children}
-  </div>;
-}
-
 function SettingsFormDialog({ title, Icon, onClose, width = 520, children }: {
   title: string; Icon: DlgIcon; onClose: () => void; width?: number; children: React.ReactNode;
 }) {
@@ -3713,14 +3692,15 @@ function cliButtonPress(action: () => void): React.ButtonHTMLAttributes<HTMLButt
 
 type CliStep = "instance" | "login" | "checking" | "failed" | "select" | "connected";
 
-function CliConnectDialog({ provider, initialUrl, initialLogin, fixedInstance, onClose, onConnected }: {
+function CliConnectDialog({ migrating, provider, initialUrl, initialLogin, fixedInstance, onClose, onConnected }: {
+  migrating?: { source: string; profile: InstanceProfile; preview: (target: string, profile: InstanceProfile) => void };
   fixedInstance?: boolean;
   provider: "GitHub" | "GitLab"; initialUrl: string; initialLogin?: string; onClose: () => void; onConnected: (origin: string, login: string) => void;
 }) {
   const github = provider === "GitHub";
   const cli = github ? "gh" : "glab";
   const [draft, setDraft] = useState(initialUrl);
-  const [profile, setProfile] = useState(() => readProfile(provider, initialUrl));
+  const [profile, setProfile] = useState(() => migrating?.profile ?? readProfile(provider, initialUrl));
   const [retryNetwork, setRetryNetwork] = useState(false);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [step, setStep] = useState<CliStep>("instance");
@@ -3743,11 +3723,15 @@ function CliConnectDialog({ provider, initialUrl, initialLogin, fixedInstance, o
   useLayoutEffect(() => { if (step !== "instance") heading.current?.focus(); }, [step]);
   const close = () => { active.current = false; onClose(); };
   const connect = useCallback((login: string) => {
+    if (migrating) {
+      migrating.preview(origin, { ...profile, lastLogin: login });
+      return;
+    }
     onConnected(origin, login);
     saveProfile(provider, origin, { ...profile, lastLogin: github ? "" : login });
     setUser(login);
     setStep("connected");
-  }, [origin, provider, profile, github, onConnected]);
+  }, [origin, provider, profile, github, onConnected, migrating]);
 
   const verify = useCallback(async () => {
     if (!active.current || checking.current || !origin) return;
@@ -3803,6 +3787,11 @@ function CliConnectDialog({ provider, initialUrl, initialLogin, fixedInstance, o
       setError(github ? tx("请输入 GitHub 的 HTTPS 根地址") : tx("请输入 GitLab 的 HTTP 或 HTTPS 根地址，可包含端口。"));
       return;
     }
+    if (migrating && (new URL(origin).hostname === new URL(migrating.source).hostname
+        || (migrating.source.startsWith("https:") && !origin.startsWith("https:")))) {
+      setError(tx("请使用不同的主机，且不要从 HTTPS 降级到 HTTP"));
+      return;
+    }
     if (github ? readGlabInstances().includes(origin) : loadGithubAccounts().some(a => a.url === origin)) {
       setError(tx("该地址已关联其他平台，请核对实例地址。"));
       return;
@@ -3813,7 +3802,7 @@ function CliConnectDialog({ provider, initialUrl, initialLogin, fixedInstance, o
     }
     void verify();
   };
-  return <SettingsFormDialog title={tf("连接 {0}", provider)} Icon={TerminalSquare} onClose={close} width={480}>
+  return <SettingsFormDialog title={migrating ? tx("迁移 GitLab 实例") : tf("连接 {0}", provider)} Icon={TerminalSquare} onClose={close} width={480}>
     <ol className="gk-glab-steps" aria-label={tx("连接进度")}>{steps.map((label, n) => {
       const done = n < index || step === "connected";
       return <li key={n} data-state={done ? "done" : n === index ? "current" : undefined}
@@ -3822,13 +3811,14 @@ function CliConnectDialog({ provider, initialUrl, initialLogin, fixedInstance, o
       </li>;
     })}</ol>
     {step === "instance" ? <form noValidate className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); next(); }}>
-      <label className="gk-settings-field">{tf("{0} 实例地址", provider)}
+      {migrating && <p className="gk-settings-description break-all">{tf("原实例 {0}。验证新账号后预览仓库变更。", migrating.source)}</p>}
+      <label className="gk-settings-field">{migrating ? tx("新实例地址") : tf("{0} 实例地址", provider)}
         <input type="url" required autoFocus readOnly={fixedInstance} value={draft} onChange={event => {
           const next = event.target.value;
           setDraft(next); setError("");
           if ((github ? ghLoginCommand : glabLoginCommand)(next.trim())) {
             const address = new URL(next.trim()).origin;
-            if (address !== origin) setProfile(readProfile(provider, address));
+            if (!migrating && address !== origin) setProfile(readProfile(provider, address));
           }
         }}
           placeholder={github ? "https://github.com" : "https://gitlab.com"} className="gk-settings-input" aria-invalid={!!error}
@@ -4001,9 +3991,13 @@ function connectGithubAccount(url: string, login: string, id?: string) {
   return accountId;
 }
 
-function IntegrationSettings({ provider }: { provider: Provider }) {
+function IntegrationSettings({ provider, paths = [] }: { provider: Provider; paths?: string[] }) {
+  const [migration, setMigration] = useState<Migration | null>(null);
+  const [writing, setWriting] = useState(false);
+  const [last, setLast] = useState(() => provider === "GitLab" ? backups()[0] : undefined);
+  const [address, setAddress] = useState("");
   const github = provider === "GitHub";
-  const [editing, setEditing] = useState<{ url: string; account?: GithubAccount; fixed: boolean } | null>(null);
+  const [editing, setEditing] = useState<{ url: string; account?: GithubAccount; fixed: boolean; source?: string; profile?: InstanceProfile } | null>(null);
   const [details, setDetails] = useState<{ url: string; value: InstanceProfile } | null>(null);
   const [revision, setRevision] = useState<Record<string, number>>({});
   const accounts = github ? readGithubAccounts() : [];
@@ -4033,13 +4027,19 @@ function IntegrationSettings({ provider }: { provider: Provider }) {
       action={<button type="button" className="gk-settings-primary" onClick={add}>
         <Plus size={14}/>{github ? tx("添加 GitHub 实例") : tx("添加 GitLab 实例")}
       </button>} />
+    {!github && last && <div className="gk-settings-sheet"><SettingsRow label={tx("上次迁移")}
+      description={<span className="break-all">{last.source} → {last.target} · {new Date(last.date).toLocaleString()}</span>}>
+      <button type="button" className="gk-settings-secondary"
+        onClick={() => setMigration({ source: last.source, target: last.target, undo: last })}>{tx("回滚迁移")}</button>
+    </SettingsRow></div>}
     {instances.length === 0 && <div className="gk-settings-sheet gk-settings-inset">
       <p className="gk-settings-description">{tf("通过 {0} 连接官方或自建实例，登录凭据由 CLI 管理。", github ? "gh" : "glab")}</p>
     </div>}
     {instances.map(url => <InstanceCard key={url + ":" + (revision[url] ?? 0)} provider={provider} url={url}
       accounts={accounts.filter(a => a.url === url)}
       onConnect={account => setEditing({ url, account, fixed: !account || !!account.login })}
-      onEdit={() => setDetails({ url, value: readProfile(provider, url) })}
+      onMigrate={github ? undefined : () => setEditing({ url: "", fixed: false, source: url, profile: readProfile(provider, url) })}
+      onEdit={() => { setAddress(url); setDetails({ url, value: readProfile(provider, url) }); }}
       onDisconnect={account => disconnect(url, account)} />)}
     {!github && instances.length > 1 && <div className="gk-settings-sheet"><SettingsRow label={tx("收件箱和通知")}>
       <select className="gk-settings-input max-w-[60%]" aria-label={tx("收件箱和通知")} value={instances[0]}
@@ -4051,7 +4051,15 @@ function IntegrationSettings({ provider }: { provider: Provider }) {
         {instances.map(url => <option key={url} value={url}>{instanceName(provider, url)}</option>)}
       </select>
     </SettingsRow></div>}
+    <DialogPresence>{migration ? <SettingsFormDialog title={migration.undo ? tx("回滚迁移") : tx("迁移 GitLab 实例")}
+      Icon={Cloud} width={620} onClose={() => { if (!writing) setMigration(null); }}>
+      <MigrationPreview migration={migration} paths={paths} onBusy={setWriting} onClose={() => setMigration(null)}
+        onChanged={() => { refresh(migration.target); setLast(backups()[0]); }} />
+    </SettingsFormDialog> : null}</DialogPresence>
     <DialogPresence>{editing ? <CliConnectDialog provider={provider} initialUrl={editing.url}
+      migrating={editing.source && editing.profile ? { source: editing.source, profile: editing.profile,
+        preview: (target, profile) => { setEditing(null); setMigration({ source: editing.source!, target, profile }); }
+      } : undefined}
       initialLogin={editing.account?.login} fixedInstance={editing.fixed} onClose={() => setEditing(null)}
       onConnected={(url, login) => {
         if (github) connectGithubAccount(url, login, editing.account?.id);
@@ -4062,16 +4070,25 @@ function IntegrationSettings({ provider }: { provider: Provider }) {
       <form className="flex flex-col gap-4" onSubmit={event => {
         event.preventDefault();
         try {
+          if (!github && address.trim() !== details.url) {
+            setEditing({ url: address.trim(), fixed: false, source: details.url, profile: details.value });
+            setDetails(null);
+            return;
+          }
           const lastLogin = readProfile(provider, details.url).lastLogin;
           saveProfile(provider, details.url, { ...details.value, lastLogin });
           setDetails(null);
         } catch (cause) { toast.error(String(cause)); }
       }}>
-        <p className="gk-settings-description break-all">{details.url}</p>
+        {github ? <p className="gk-settings-description break-all">{details.url}</p> :
+          <label className="gk-settings-field">{tx("GitLab 实例地址")}
+            <input className="gk-settings-input" type="url" required value={address} onChange={e => setAddress(e.target.value)} />
+            {address.trim() !== details.url && <span className="gk-settings-description">{tx("更换地址将先验证新实例并扫描关联仓库。")}</span>}
+          </label>}
         <InstanceFields value={details.value} onChange={value => setDetails({ ...details, value })} />
         <div className="gk-settings-form-footer">
           <button className="gk-settings-quiet" type="button" onClick={() => setDetails(null)}>{tx("取消")}</button>
-          <button className="gk-settings-primary" type="submit">{tx("保存")}</button>
+          <button className="gk-settings-primary" type="submit">{!github && address.trim() !== details.url ? tx("迁移实例") : tx("保存")}</button>
         </div>
       </form>
     </SettingsFormDialog> : null}</DialogPresence>
@@ -4593,7 +4610,7 @@ function ProjectPrefsSettings({ identities }: { identities: Identity[] }) {
 
 function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
   paletteId, setPaletteId, themeMode, setThemeMode, language, setLanguage, dailyCheck, setDailyCheck,
-  onRunCheckNow, checkBusy, checkProgress, projectCount, mrNotifications, onMrNotifications, reviewSound, onReviewSound,
+  onRunCheckNow, checkBusy, checkProgress, projects, mrNotifications, onMrNotifications, reviewSound, onReviewSound,
   reviewTone, onReviewTone, lanesProject, initialSection = "identity", onClose }: {
   identities: Identity[]; setIdentities: React.Dispatch<React.SetStateAction<Identity[]>>;
   defaultId: string; setDefaultId: (id: string) => void;
@@ -4601,7 +4618,7 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
   themeMode: ThemeMode; setThemeMode: (m: ThemeMode) => void;
   language: Language; setLanguage: (language: Language) => void;
   dailyCheck: DailyCheck; setDailyCheck: (c: DailyCheck) => void;
-  onRunCheckNow: () => void; checkBusy: boolean; checkProgress: CheckProgress | null; projectCount: number;
+  onRunCheckNow: () => void; checkBusy: boolean; checkProgress: CheckProgress | null; projects: Project[];
   mrNotifications: boolean; onMrNotifications: (enabled: boolean) => void;
   reviewSound: boolean; onReviewSound: (enabled: boolean) => void;
   reviewTone: ReviewTone; onReviewTone: (tone: ReviewTone) => void;
@@ -4611,6 +4628,7 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
   onClose: () => void;
 }) {
   const t = useTheme();
+  const projectPaths = projects.map(p => p.path);
   const MENU = [
     { group: tx("账户"), key: "identity",   label: tx("提交者身份"), Icon: Users },
     { group: tx("账户"), key: "gitlab",     label: tx("GitLab 集成"), Icon: Cloud },
@@ -4618,6 +4636,7 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
     { group: tx("工作区"), key: "projects",   label: tx("项目配置"), Icon: FolderGit2 },
     { group: tx("工作区"), key: "lanes",      label: tx("分支区域"), Icon: Columns3 },
     { group: tx("工作区"), key: "daily",      label: tx("定时检查"), Icon: RefreshCw },
+    { group: tx("工作区"), key: "ai",         label: "AI", Icon: Bot },
     { group: tx("偏好"), key: "notifications", label: tx("提醒"), Icon: Bell },
     { group: tx("偏好"), key: "appearance", label: tx("外观"), Icon: Sparkles },
     { group: tx("偏好"), key: "language", label: tx("语言"), Icon: Languages },
@@ -4710,7 +4729,7 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
               <IdentitySettings identities={identities} setIdentities={setIdentities}
                 defaultId={defaultId} setDefaultId={setDefaultId} onOpenProjects={() => setSection("projects")} />
             )}
-            {section === "gitlab" && <IntegrationSettings provider="GitLab" />}
+            {section === "gitlab" && <IntegrationSettings provider="GitLab" paths={projectPaths} />}
             {section === "notifications" && (
               <section className="gk-settings-page">
                 <SettingsHeader title={tx("提醒")} />
@@ -4721,9 +4740,10 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
             {section === "github" && <IntegrationSettings provider="GitHub" />}
             {section === "projects" && <ProjectPrefsSettings identities={identities} />}
             {section === "lanes" && <LanesSettings theme={t} project={lanesProject} />}
+            {section === "ai" && <AiSettings projects={projects} />}
             {section === "daily" && (
               <DailyCheckSettings cfg={dailyCheck} setCfg={setDailyCheck}
-                onRunNow={onRunCheckNow} busy={checkBusy} progress={checkProgress} projectCount={projectCount} />
+                onRunNow={onRunCheckNow} busy={checkBusy} progress={checkProgress} projectCount={projectPaths.length} />
             )}
             {section === "appearance" && (
               <AppearanceSettings paletteId={paletteId} setPaletteId={setPaletteId}
@@ -5721,6 +5741,10 @@ export default function App() {
     listen<WorkingTreeChanged>("working-tree-changed", (event) => {
       const change = event.payload;
       if (stopped) return;
+      if (change.initialized) {
+        setProjects(previous => previous.map(project => project.path === change.path
+          ? { ...project, initialized: true } : project));
+      }
       if (change.history) {
         realCache.current.delete(change.path);
         if (change.path === activePathRef.current) {
@@ -6424,6 +6448,14 @@ export default function App() {
   const glabInstances = useMemo(readGlabInstances, [credentialRevision]);
   const glabInstance = glabInstances[0] ?? ""; // Only the inbox follows this selection.
   useEffect(() => {
+    const remotesChanged = () => {
+      realCache.current.clear();
+      setReloadTick(n => n + 1);
+    };
+    window.addEventListener("gitkit-remotes-changed", remotesChanged);
+    return () => window.removeEventListener("gitkit-remotes-changed", remotesChanged);
+  }, []);
+  useEffect(() => {
     const credentialsChanged = () => setCredentialRevision((n) => n + 1);
     window.addEventListener("gitkit-credentials-changed", credentialsChanged);
     return () => window.removeEventListener("gitkit-credentials-changed", credentialsChanged);
@@ -6614,6 +6646,27 @@ export default function App() {
     return () => { disposed = true; unlisteners.forEach((unlisten) => unlisten()); };
   }, []);
   const checkProjectsKey = JSON.stringify(projects.filter((project) => project.initialized !== false).map(({ id, name, path }) => ({ id, name, path })));
+  const mcpProjectsKey = JSON.stringify(projects.map(({ id, name, path, initialized }) => ({ id, name, path, initialized })));
+  useEffect(() => {
+    if (!isTauri()) return;
+    const sync = () => {
+      const repos: Pick<Project, "id" | "name" | "path" | "initialized">[] = JSON.parse(mcpProjectsKey);
+      const workspace = {
+        projects: repos.map(repo => {
+          const id = resolveIdentityId(repo.path, identities, defaultIdentityId);
+          return { ...repo, identity: identities.find(identity => identity.id === id) };
+        }),
+        credentials: { github: linkedGithub, preferences: loadPrefMap(ACCOUNT_PREFS) },
+        gitlab: glabInstances,
+      };
+      void invoke<{ error?: string }>("mcp_sync", { workspace }).then(({ error }) => {
+        if (error) toast.error(tx("请在设置的 AI 菜单中检查 MCP 服务"), { description: error });
+      }).catch(error => toast.error(tf("同步 MCP 仓库失败，{0}", error)));
+    };
+    sync();
+    window.addEventListener("gitkit-identity-changed", sync);
+    return () => window.removeEventListener("gitkit-identity-changed", sync);
+  }, [mcpProjectsKey, identities, defaultIdentityId, linkedGithub, glabInstances]);
   useEffect(() => {
     if (!isTauri()) return;
     void invoke<CheckSnapshot>("daily_check_configure", {
@@ -7847,7 +7900,7 @@ export default function App() {
             reviewSound={reviewSound} onReviewSound={enabled => saveReviewPreference(REVIEW_SOUND_KEY, enabled, setReviewSound)}
             reviewTone={reviewTone} onReviewTone={tone => saveReviewPreference(REVIEW_TONE_KEY, tone, setReviewTone)}
             onRunCheckNow={() => void runUpdateCheck()}
-            checkBusy={checkBusy} checkProgress={checkProgress} projectCount={projects.length}
+            checkBusy={checkBusy} checkProgress={checkProgress} projects={projects}
             lanesProject={path ? { path, name: activeProject?.name ?? path.split("/").pop() ?? path,
               branches: branches.filter((b) => !b.isRemote).map((b) => b.name), current: currentBranch,
               laneBranches: lanesBranches, laneCommits: lanesCommits } : undefined}

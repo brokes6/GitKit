@@ -1,0 +1,71 @@
+export interface MigrationPlan {
+  repository: string;
+  changes: { key: string; before: string; after: string }[];
+  original: string;
+  migrated: string;
+  separate: boolean;
+  submodules: boolean;
+}
+export interface MigrationItem { path: string; plan: MigrationPlan; linked?: string[] }
+export interface MigrationRow extends Partial<MigrationItem> {
+  path: string;
+  selected: boolean;
+  verified?: boolean;
+  applied?: boolean;
+  error?: string;
+}
+
+// A linked checkout cannot be excluded independently of the main worktree.
+export function groupWorktrees(rows: MigrationRow[]) {
+  const grouped = new Map<string, MigrationRow>();
+  const result: MigrationRow[] = [];
+  for (const row of rows) {
+    const id = row.plan?.repository;
+    const existing = id && grouped.get(id);
+    if (existing) {
+      (existing.linked ??= []).push(row.path);
+    } else {
+      const copy = { ...row };
+      if (id) grouped.set(id, copy);
+      result.push(copy);
+    }
+  }
+  return result;
+}
+export interface Backup {
+  source: string;
+  target: string;
+  before: string[];
+  after: string[];
+  items: MigrationItem[];
+  date: number;
+}
+
+const key = "gitkit.glab.migrations";
+export function backups(): Backup[] {
+  const data = JSON.parse(localStorage.getItem(key) ?? "[]");
+  if (!Array.isArray(data)) throw new Error("Invalid migration history");
+  return data;
+}
+
+export function saveBackups(history: Backup[]) {
+  localStorage.setItem(key, JSON.stringify(history));
+}
+
+// Preserve the inbox slot and keep both hosts available for partial moves.
+export function movedInstances(before: string[], source: string, target: string, complete: boolean) {
+  return [...new Set(before.flatMap(url => url !== source ? [url] : complete ? [target] : [target, source]))];
+}
+
+export function restoredInstances(current: string[], backup: Backup, complete: boolean) {
+  if (complete && JSON.stringify(current) === JSON.stringify(backup.after)) return backup.before;
+  // Don't undo later edits to unrelated accounts or an explicit inbox change.
+  return [...new Set([...current, backup.source])];
+}
+
+export async function inBatches<T>(items: T[], visit: (item: T) => Promise<void>) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(items.length, 4) }, async () => {
+    while (i < items.length) await visit(items[i++]);
+  }));
+}

@@ -663,6 +663,18 @@ impl Inner {
     fn cache(&self) -> Option<&Cache> {
         self.active.as_ref().and_then(|a| self.caches.get(&a.key))
     }
+    fn project_inbox(&self, instance: &str, path: &str) -> Result<(u64, Vec<Summary>), String> {
+        let active = self.active.as_ref().filter(|a| a.instance == instance)
+            .ok_or("Select this GitLab instance in the GitKit inbox first")?;
+        if !active.identity_verified || self.stopped {
+            return Err("Refresh the GitLab inbox to verify the active account".into());
+        }
+        let cache = self.cache().ok_or("GitLab inbox is not loaded")?;
+        let items = cache.items.iter()
+            .filter(|mr| mr.project_path_with_namespace == path)
+            .cloned().collect();
+        Ok((self.epoch, items))
+    }
     fn request(&self, mr_id: u64) -> Result<Request, ApiError> {
         self.cache()
             .and_then(|cache| {
@@ -1562,6 +1574,19 @@ fn update_summary(cache: &mut Cache, mut summary: Summary) -> bool {
 #[tauri::command]
 pub fn mr_snapshot(state: tauri::State<'_, MrState>) -> Snapshot {
     state.0.lock().snapshot()
+}
+
+impl MrState {
+    /// Restrict external readers to one configured GitLab project. Keep the
+    /// account epoch so a switch invalidates every subsequent inbox operation.
+    pub(crate) fn project_inbox(&self, instance: &str, path: &str) -> Result<(u64, Vec<Summary>), String> {
+        self.0.lock().project_inbox(instance, path)
+    }
+
+    pub(crate) async fn review_detail(&self, app: &tauri::AppHandle, id: u64, epoch: u64) -> Result<Detail, ApiError> {
+        // Reading a review through MCP should not mark it as seen in the UI.
+        load_detail(app, &self.0, id, epoch, true, false).await
+    }
 }
 
 #[tauri::command]
@@ -2782,6 +2807,25 @@ mod tests {
             web_url: "https://gitlab.example/team/project/-/merge_requests/1".into(),
             pipeline_status: None,
         }
+    }
+
+    #[test]
+    fn external_inbox_is_bound_to_verified_instance_project_and_epoch() {
+        let mut inner = fixture();
+        let instance = "https://gitlab.example";
+        let path = "team/project";
+        let mut other = row(2, 10);
+        other.project_path_with_namespace = "team/project-fork".into();
+        inner.caches.values_mut().next().unwrap().items = vec![row(1, 10), other];
+        assert!(inner.project_inbox(instance, path).is_err());
+        inner.active.as_mut().unwrap().identity_verified = true;
+        assert!(inner.project_inbox("https://other.example", path).is_err());
+        let (epoch, items) = inner.project_inbox(instance, path).unwrap();
+        assert_eq!(items.iter().map(|mr| mr.id).collect::<Vec<_>>(), vec![1]);
+        inner.epoch += 1;
+        assert!(inner.context(epoch, false).is_err());
+        inner.stopped = true;
+        assert!(inner.project_inbox(instance, path).is_err());
     }
 
     fn detail(summary: Summary) -> Detail {

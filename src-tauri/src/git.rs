@@ -22,6 +22,8 @@ pub mod project_activity;
 pub mod file_trace;
 pub mod commit_coverage;
 pub mod push_info;
+pub mod migration;
+pub mod mcp;
 mod platform_request;
 #[cfg(test)]
 mod platform_request_tests;
@@ -1553,11 +1555,12 @@ pub async fn git_discard_file(path: String, file: String) -> Result<(), String> 
 /// untracked file/dir. Destructive — the UI confirms first.
 #[tauri::command]
 pub async fn git_discard_all(path: String) -> Result<(), String> {
-    run_blocking(move || {
+    run_blocking(move || with_staging_lock(&path, || {
+        local_merge::ensure_no_operation(&path)?;
         run_git(&path, &["reset", "--hard", "HEAD"])?;
         run_git(&path, &["clean", "-fd"])?;
         Ok(())
-    })
+    }))
     .await
 }
 
@@ -2758,7 +2761,7 @@ pub async fn git_push_tag(path: String, name: String, gh_account: Option<GhAccou
         if n.is_empty() {
             return Err("标签名不能为空".into());
         }
-        run_git_auth(&path, &["push", "origin", n], gh_account.as_ref()).map(|_| ())
+        run_git_auth(&path, &["push", "--no-follow-tags", "--", "origin", n], gh_account.as_ref()).map(|_| ())
     })
     .await
 }

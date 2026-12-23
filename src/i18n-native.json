@@ -1,4 +1,11 @@
 {
+  "存在继承配置或地址重写规则，请手动检查": "Inherited settings or URL rewrites require manual review",
+  "请使用不同的主机，且不要从 HTTPS 降级到 HTTP": "Choose a different host and avoid downgrading HTTPS to HTTP",
+  "无法安全写入 Git 配置，请检查权限或锁文件": "Could not safely write Git configuration. Check permissions and lock files.",
+  "无法读取仓库远程配置": "Could not read repository remotes",
+  "无法读取新仓库，请检查路径、权限或 SSH 主机信任": "Cannot read the new repository. Check its path, permissions and SSH host trust.",
+  "远程地址含凭据或特殊参数，请手动检查": "Remote URL includes credentials or special parameters. Review it manually.",
+  "远程配置已改变，请重新检查": "Remote configuration changed. Check again.",
   "证书验证失败，请检查证书信任设置。": "Certificate verification failed. Check certificate trust settings.",
   "代理连接失败，请检查代理设置": "Proxy connection failed. Check your proxy settings.",
   "GitHub 请求超时": "GitHub request timed out",

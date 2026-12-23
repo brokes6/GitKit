@@ -401,3 +401,15 @@
   .gk-instance-top > div:nth-child(2) { flex-basis: calc(100% - 48px); }
   .gk-instance-fields { grid-template-columns: 1fr; }
 }
+
+.gk-ai-settings .gk-settings-input { width: auto; min-width: 108px; height: 34px; padding-block: 5px; }
+.gk-ai-settings input[type="number"] { width: 108px; font-variant-numeric: tabular-nums; }
+.gk-ai-settings select:focus-visible { outline: 2px solid var(--gks-accent-fg); outline-offset: 2px; }
+.gk-ai-settings .gk-ai-project { padding-block: 10px; cursor: pointer; }
+.gk-ai-project:hover { background: var(--gks-row-hover); }
+.gk-ai-project > svg { color: var(--gks-muted); }
+.gk-ai-project input { width: 16px; height: 16px; accent-color: var(--gks-accent); cursor: pointer; }
+.gk-ai-settings .gk-settings-description { overflow-wrap: anywhere; }
+@container (max-width: 430px) {
+  .gk-ai-settings .gk-setting-row:not(.gk-ai-project) .gk-setting-copy { flex-basis: 100%; }
+}

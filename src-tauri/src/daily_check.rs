@@ -53,7 +53,7 @@ pub struct Credentials {
     preferences: std::collections::HashMap<String, String>,
 }
 impl Credentials {
-    fn account_for(&self, path: &str, remote: &str) -> Option<crate::gh::GhAccount> {
+    pub(crate) fn account_for(&self, path: &str, remote: &str) -> Option<crate::gh::GhAccount> {
         let web = git::remote_web_url(remote)?;
         let origin = reqwest::Url::parse(&web).ok()?.origin().ascii_serialization();
         let candidates: Vec<_> = self.github.iter().filter(|a| a.account.url == origin).collect();

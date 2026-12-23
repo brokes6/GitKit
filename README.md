@@ -50,10 +50,27 @@ GitKit is built with **Tauri v2, Rust, React, and TypeScript**. It uses the syst
 - Create and inspect stashes, and create or push tags.
 - Schedule a daily check of open repositories, optionally skipping weekends. Checks update remote-tracking information; you choose whether to synchronize. An interrupted check can resume after sleep or on the next launch.
 
+### Connect an AI client over MCP
+
+1. Open **Settings → AI**, select projects, choose an access level and turn on **MCP server**. The server starts off, with read-only access and no projects selected.
+2. Use **Copy configuration** for a trusted client that accepts `mcpServers`. For manual setup, choose **Streamable HTTP**, enter the displayed URL (default `http://127.0.0.1:38765/mcp`) and paste the value from **Copy token** into the Bearer Token field.
+3. Ask the client to call `list_repositories` and use a returned project `id` as `repo` in subsequent calls. A good first request is to check the current branch and uncommitted changes.
+
+| Access | What clients can do |
+| --- | --- |
+| Read only | Inspect files, status, history, diffs, merge previews and GitLab reviews. |
+| Read and write | Also create and switch branches, stage, commit, merge, cherry-pick, work with stashes and tags, pull, push, open PRs/MRs and post review comments. |
+| Full control | Also initialize projects, undo commits, delete branches or stashes, discard changes, force-push and approve, merge or close GitLab MRs. GitKit does not prompt again for each operation. |
+
+For commits, pass the `revision` from `git_stage` or `git_status` to `git_commit`. Before merging, call `git_merge_preview` and pass its `branch`, `head` and `sourceHead` with the original `source` to `git_merge`. Review changes again if the revision has changed. GitLab review tools are scoped to MRs in the active inbox instance matching the project's `origin`.
+
+The server listens on loopback only and runs while GitKit is open. All clients share the same permissions. The copied configuration contains a secret token, so keep it out of version control. Refresh the client's tool list after changing access. Resetting the token invalidates the previous one. Turning off the server stops new requests. Git operations already in progress may finish.
+
 ### Accounts and desktop preferences
 
 - Link GitHub or GitHub Enterprise accounts through the GitHub CLI (`gh`). In Settings → GitHub integration, confirm the instance, sign in through your browser if prompted, then select an account. Each project can remember its own account.
 - Connect multiple GitLab instances with `glab` in Settings → GitLab integration, one per hostname. Git matches the repository's protocol, hostname, and port. SSH uses your local keys. When cloning, you can connect a new instance or select another server and review the destination URL. The inbox and notifications sync one selected instance at a time.
+- When GitLab moves to a new hostname with the same project paths, choose **Migrate instance** on the old server and verify the new account with `glab`. Review fetch and push URLs for projects in GitKit, select repositories, verify read access, then confirm. For a new SSH host, verify its fingerprint in a terminal first. Migration never pushes or edits `.gitmodules`. Use **Roll back migration** on the same page to restore the last batch of URLs and instance links.
 - Give each instance a name and network preference. Select **Private VPN** and enter a VPN name to see a reminder if the host times out or becomes unreachable. **Automatic** suggests checking a VPN only for custom hosts. GitKit keeps linked accounts and rechecks when you return to the settings page. It does not inspect system VPN settings.
 - Preview merge conflicts before creating a GitHub pull request or GitLab merge request. When a local repository has no remote, create a GitHub or GitLab repository and connect it. If there are no commits yet, commit files locally before pushing.
 - Choose English or Simplified Chinese, six color palettes, and light, dark, or system appearance.
