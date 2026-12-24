@@ -30,7 +30,7 @@ export function glabLoginCommand(instance: string): string | null {
 const GLAB_INSTANCES = "gitkit.glab.instances";
 const LEGACY_INSTANCE = "gitkit.glab.instance";
 
-// The first origin owns the inbox. Git operations always match the remote independently.
+// glab stores one identity per hostname. Each linked origin owns an inbox.
 export function readGlabInstances(): string[] {
   try {
     const saved = localStorage.getItem(GLAB_INSTANCES);

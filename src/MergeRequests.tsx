@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { AlertCircle, ArrowRight, Check, CheckCircle2, ChevronLeft, Clock3, Download, ExternalLink, GitMerge, GitPullRequest, KeyRound, LoaderCircle, RefreshCw, ShieldCheck, X } from "lucide-react";
 import type { CommitFile, ThemeColors } from "./App";
 import { tf, translateNativeMessage, tx } from "./i18n";
-import type { MrActionResult, MrCommitMessages, MrDetail, MrDiffVersion, MrDiscussion, MrDownloadedDiff, MrMergeOptions, MrMergeResult, MrSnapshot, MrSummary } from "./mergeRequestTypes";
+import type { GitlabInboxAccount, MrActionResult, MrCommitMessages, MrDetail, MrDiffVersion, MrDiscussion, MrDownloadedDiff, MrMergeOptions, MrMergeResult, MrSnapshot, MrSummary } from "./mergeRequestTypes";
 import { mrErrorMessage, mrVersionChanged, mrViewerActions, reviewVersion, sameMrRefs } from "./mergeRequestHelpers";
 import { CodeSkeleton, Skeleton } from "./Skeleton";
 import { MergeRequestDownload } from "./MergeRequestDownload";
@@ -166,25 +166,24 @@ function GithubInbox({ accounts, onOpen }: {
 }
 
 export interface MergeRequestPopoverProps {
-  glabInstance?: string;
+  gitlabAccounts: GitlabInboxAccount[];
+  inboxKey: string;
   onRetryGithub?: () => void;
   githubAccounts: GithubInboxAccount[];
   githubSelected: boolean;
   onProvider: (github: boolean) => void;
   onOpenGithub: React.ComponentProps<typeof GithubInbox>["onOpen"];
   theme: ThemeColors;
-  snapshot: MrSnapshot | null;
   configured: boolean;
-  error?: string | null;
   open: boolean;
   anchorRef: RefObject<HTMLButtonElement>;
   onClose: (reason: MergeRequestCloseReason) => void;
-  onSelect: (mrId: number) => void;
+  onSelect: (mrId: number, epoch: number) => void;
   onRefresh: () => void | Promise<unknown>;
   onConfigure?: () => void;
 }
 
-export function MergeRequestPopover({ glabInstance, onRetryGithub, theme, snapshot, configured, error, open, anchorRef, onClose, onSelect, onRefresh, onConfigure, githubAccounts, githubSelected, onProvider, onOpenGithub }: MergeRequestPopoverProps) {
+export function MergeRequestPopover({ gitlabAccounts, inboxKey, onRetryGithub, theme, configured, open, anchorRef, onClose, onSelect, onRefresh, onConfigure, githubAccounts, githubSelected, onProvider, onOpenGithub }: MergeRequestPopoverProps) {
   const [present, setPresent] = useState(open);
   const openRef = useRef(open);
   openRef.current = open;
@@ -196,17 +195,24 @@ export function MergeRequestPopover({ glabInstance, onRetryGithub, theme, snapsh
   const popoverRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const scrollPositions = useRef<Record<ListFilter, number>>({ all: 0, reviewer: 0, assignee: 0, author: 0 });
-  const contextRef = useRef<string | null>(snapshot?.contextKey ?? null);
+  const contextRef = useRef(inboxKey);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
-  const items = snapshot?.items ?? [];
-  const visible = filter === "all" ? items : items.filter(item => item.roles.includes(filter));
-  const failure = error || refreshError || snapshot?.error?.message || null;
-  const connectionHint = failure && networkHint("GitLab", glabInstance || snapshot?.instanceUrl || "", failure,
-    failure === snapshot?.error?.message ? snapshot?.error?.kind : undefined);
-  const authError = !connectionHint && (snapshot?.error?.kind === "unauthorized" || snapshot?.error?.kind === "invalid_config");
-  const hasCache = snapshot?.lastCheckedAt !== null && snapshot?.lastCheckedAt !== undefined;
-  const busy = refreshing || snapshot?.refreshing || (configured && !hasCache && !failure);
+  const multiple = gitlabAccounts.length > 1;
+  const single = multiple ? null : gitlabAccounts[0]?.snapshot;
+  const groups = useMemo(() => gitlabAccounts.map(({ url, snapshot, error }) => {
+    const items = snapshot?.items ?? [];
+    const visible = filter === "all" ? items : items.filter(item => item.roles.includes(filter));
+    const failure = error || snapshot?.error?.message;
+    return { url, snapshot, items, visible, failure, unread: new Set(snapshot?.unseenIds),
+      loaded: snapshot?.lastCheckedAt != null, pending: !failure && snapshot?.lastCheckedAt == null };
+  }), [gitlabAccounts, filter]);
+  const loaded = groups.filter(g => g.loaded).length;
+  const synced = groups.filter(g => g.loaded && !g.failure && !g.snapshot?.stale).length;
+  const busy = refreshing || groups.some(g => g.pending || g.snapshot?.refreshing);
+  const empty = groups.every(g => !g.visible.length && g.loaded && !g.failure);
+  const count = (role: ListFilter) => groups.reduce((total, group) => total +
+    (role === "all" ? group.items.length : group.items.filter(row => row.roles.includes(role)).length), 0);
 
   useLayoutEffect(() => {
     if (open) setPresent(true);
@@ -227,18 +233,18 @@ export function MergeRequestPopover({ glabInstance, onRetryGithub, theme, snapsh
   }, [open, present]);
 
   useLayoutEffect(() => {
-    const context = snapshot?.contextKey ?? null;
+    const context = inboxKey;
     if (contextRef.current !== context) {
       contextRef.current = context;
       scrollPositions.current = { all: 0, reviewer: 0, assignee: 0, author: 0 };
       setFilter("all");
       setRefreshError(null);
     }
-  }, [snapshot?.contextKey]);
+  }, [inboxKey]);
 
   useLayoutEffect(() => {
     if (open && listRef.current) listRef.current.scrollTop = scrollPositions.current[filter];
-  }, [open, filter, githubSelected, snapshot?.contextKey]);
+  }, [open, filter, githubSelected, inboxKey]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -286,7 +292,7 @@ export function MergeRequestPopover({ glabInstance, onRetryGithub, theme, snapsh
       window.visualViewport?.removeEventListener("resize", position);
       window.visualViewport?.removeEventListener("scroll", position);
     };
-  }, [open, anchorRef, snapshot?.newCount, configured, githubSelected]);
+  }, [open, anchorRef, configured, githubSelected]);
 
   useEffect(() => {
     if (!open) return;
@@ -330,8 +336,8 @@ export function MergeRequestPopover({ glabInstance, onRetryGithub, theme, snapsh
       <div className="gkm-list-head">
         <div>
           <h2 id="gkm-list-title">{githubSelected ? tx("GitHub 审阅") : tx("GitLab 审阅")}</h2>
-          <p title={githubSelected ? undefined : snapshot?.instanceUrl ?? undefined}>
-            {tx("所有项目")}{!githubSelected && snapshot?.user && ` · @${snapshot.user.username}`}
+          <p title={githubSelected ? undefined : single?.instanceUrl ?? undefined}>
+            {tx("所有项目")}{!githubSelected && (multiple ? ` · ${tf("{0} 个账号", groups.length)}` : single?.user && ` · @${single.user.username}`)}
           </p>
         </div>
         {githubSelected && githubAccounts.some(account => account.error) && <button type="button" className="gkm-icon-button"
@@ -351,22 +357,43 @@ export function MergeRequestPopover({ glabInstance, onRetryGithub, theme, snapsh
       {!githubSelected && configured && <div className="gkm-filters" role="radiogroup" aria-label={tx("按我的角色筛选")}>
         {filters.map(([value, label]) => <label className="gkm-inbox-choice" key={value}>
           <input type="radio" name="gkm-inbox-role" checked={filter === value} onChange={() => setFilter(value)} />
-          <span>{filter === value && filterFill}{tx(label)}{hasCache && <small>{value === "all" ? items.length : items.filter(item => item.roles.includes(value)).length}</small>}</span>
+          <span>{filter === value && filterFill}{tx(label)}{loaded > 0 && <small>{count(value)}</small>}</span>
         </label>)}
       </div>}
     </header>
     {githubSelected ? <GithubInbox accounts={githubAccounts} onOpen={onOpenGithub} /> : <>
     <div className="gkm-list-body" ref={listRef} onScroll={event => { scrollPositions.current[filter] = event.currentTarget.scrollTop; }}>
       {!configured ? <EmptyState action={configure} title={tx("连接账号，查看相关请求")}>{tx("连接 GitLab 账号，同步所有项目中由你审核、指派给你和你发起的合并请求。")}</EmptyState> : <>
-        {failure && <Banner tone={connectionHint ? "warning" : "error"} action={authError && onConfigure ? <button className="gkm-text-button" type="button" onClick={onConfigure}>{tx("更新凭据")}</button> : undefined}>{connectionHint || translateNativeMessage(failure)}{hasCache && <small>{tx("正在显示上次同步的结果。")}</small>}</Banner>}
-        {snapshot?.stale && !failure && <Banner>{tx("缓存可能已过期，刷新后确认最新状态。")}</Banner>}
-        {snapshot?.persistenceError && <Banner>{tx("已读记录保存失败，下次启动可能再次显示新提醒。")}</Banner>}
-        {!hasCache && busy ? <MergeRequestListSkeleton /> : !hasCache && failure ? <EmptyState title={tx("暂时无法同步")} action={authError ? configure : undefined}>{tx("连接恢复后可以重试。")}</EmptyState> : visible.length === 0 ? <EmptyState title={filter === "all" ? tx("没有相关的开放请求") : tx("这个角色下暂无请求")}>
+        {refreshError && <Banner tone="error">{refreshError}</Banner>}
+        {groups.map(({ url, snapshot, failure, loaded, pending, visible, unread }) => {
+          const hint = failure && networkHint("GitLab", url, failure, snapshot?.error?.kind);
+          const authError = snapshot?.error?.kind === "unauthorized" || snapshot?.error?.kind === "invalid_config";
+          const username = snapshot?.user?.username || readProfile("GitLab", url).lastLogin;
+          return <section key={url} aria-label={url}>
+            {multiple && <div className="gkm-inbox-account">
+              {username && <strong>@{username}</strong>}<span>{new URL(url).host}</span>
+              {loaded && <span className="gkm-account-count">{visible.length}</span>}
+            </div>}
+            {failure && <Banner tone={hint ? "warning" : "error"} action={authError && onConfigure ?
+              <button className="gkm-text-button" type="button" onClick={onConfigure}>{tx("更新凭据")}</button> : undefined}>
+              {hint || translateNativeMessage(failure)}{loaded && <small>{tx("正在显示上次同步的结果。")}</small>}
+            </Banner>}
+            {snapshot?.stale && !failure && <Banner>{tx("缓存可能已过期，刷新后确认最新状态。")}</Banner>}
+            {snapshot?.persistenceError && <Banner>{tx("已读记录保存失败，下次启动可能再次显示新提醒。")}</Banner>}
+            {pending && (multiple ? <div className="gkm-account-loading">{tx("正在同步…")}</div> : <MergeRequestListSkeleton />)}
+            {snapshot && visible.map(item => <MergeRequestRow key={item.id} item={item} unread={unread.has(item.id)}
+              onSelect={id => onSelect(id, snapshot.epoch)} />)}
+          </section>;
+        })}
+        {empty && <EmptyState title={filter === "all" ? tx("没有相关的开放请求") : tx("这个角色下暂无请求")}>
           {filter !== "all" && tx("可以切换到全部，查看其他相关请求。")}
-        </EmptyState> : visible.map(item => <MergeRequestRow key={item.id} item={item} unread={!!snapshot?.unseenIds.includes(item.id)} onSelect={onSelect} />)}
+        </EmptyState>}
       </>}
     </div>
-    {configured && <footer className="gkm-list-foot"><Clock3 size={12} aria-hidden="true" /><span>{busy ? tx("正在同步…") : hasCache ? tf("上次同步 {0}", dateLabel(snapshot!.lastCheckedAt)) : tx("尚未同步")}</span></footer>}</>}
+    {configured && <footer className="gkm-list-foot"><Clock3 size={12} aria-hidden="true" /><span>
+      {busy ? tx("正在同步…") : multiple ? tf("已同步 {0}/{1} 个账号", synced, groups.length)
+        : single?.lastCheckedAt != null ? tf("上次同步 {0}", dateLabel(single.lastCheckedAt)) : tx("尚未同步")}
+    </span></footer>}</>}
   </div>, document.body);
 }
 
@@ -569,9 +596,9 @@ export function MergeRequestDetail(props: MergeRequestDetailProps) {
   const mergeSubmitBlocked = mergeBlocked || editMessages && (!messagesReady || messagesLoading || !!messagesError);
   const policy = authoritative?.squashPolicy || "default_off";
   const effectiveSquash = policy === "always" ? true : policy === "never" ? false : squash;
-  const deleteRequired = !!authoritative?.deleteSourceRequired;
-  const deleteAllowed = authoritative?.deleteSourceAllowed === true || deleteRequired;
-  const effectiveDelete = deleteRequired || deleteAllowed && deleteSource;
+  const deleteAllowed = authoritative?.deleteSourceAllowed === true;
+  const effectiveDelete = deleteAllowed && deleteSource;
+  useEffect(() => { setDeleteSource(false); }, [messagesReviewKey, deleteAllowed]);
 
   useLayoutEffect(() => {
     const content = messageEditorRef.current;
@@ -586,7 +613,6 @@ export function MergeRequestDetail(props: MergeRequestDetailProps) {
   useEffect(() => {
     if (!detail) return;
     setSquash(detail.squash);
-    setDeleteSource(false);
     setMergeMessage(detail.mergeCommitMessage || "");
     setSquashMessage(detail.squashCommitMessage || "");
     messagesEditedRef.current = { merge: false, squash: false };
@@ -738,7 +764,7 @@ export function MergeRequestDetail(props: MergeRequestDetailProps) {
   const controlsDisabled = actionBlocked || versionChanged || remoteState !== "opened";
   const mergeControls = <div className="gkm-merge-controls">
     <div className="gkm-merge-options" role="group" aria-label={tx("合并选项")}>
-      <label title={tx(deleteRequired ? "项目要求删除源分支" : !deleteAllowed ? "没有删除源分支的权限" : "合并后删除源分支")}><input type="checkbox" checked={effectiveDelete} disabled={controlsDisabled || deleteRequired || !deleteAllowed} onChange={event => setDeleteSource(event.target.checked)} /><span>{tx("删除源分支")}</span></label>
+      <label title={tx(!deleteAllowed ? "没有删除源分支的权限" : "合并后删除源分支")}><input type="checkbox" checked={effectiveDelete} disabled={controlsDisabled || !deleteAllowed} onChange={event => setDeleteSource(event.target.checked)} /><span>{tx("删除源分支")}</span></label>
       <label title={tx(policy === "always" ? "项目要求压缩提交" : policy === "never" ? "项目禁止压缩提交" : "将本次改动整理为一个提交")}><input type="checkbox" checked={effectiveSquash} disabled={controlsDisabled || policy === "always" || policy === "never"} onChange={event => setSquash(event.target.checked)} /><span>{tx("压缩提交")}</span></label>
       <label><input type="checkbox" checked={editMessages} disabled={controlsDisabled} aria-controls="gkm-commit-messages" aria-expanded={editMessages} onChange={event => setEditMessages(event.target.checked)} /><span>{tx("编辑提交消息")}</span></label>
     </div>
@@ -755,7 +781,9 @@ export function MergeRequestDetail(props: MergeRequestDetailProps) {
   </div>;
   return <section className="gkm-detail" style={themeStyle(theme)} aria-labelledby="gkm-detail-title">
     <div className="gkm-detail-nav">{backButtons}</div>
-    <header className="gkm-detail-head"><div className="gkm-detail-kicker"><GitPullRequest size={15} aria-hidden="true" /><span className="gkm-detail-project" title={summary!.projectPathWithNamespace}>{summary!.projectPathWithNamespace}</span><span>!{summary!.iid}</span><span className="gkm-tag">{tx(alreadyMerged ? "已合并" : remoteState === "closed" ? "已关闭" : summary!.draft ? "草稿" : "开放")}</span>{summary!.roles.map(role => <span className="gkm-role" key={role}>{roleLabel(role)}</span>)}</div><h2 ref={titleRef} tabIndex={-1} id="gkm-detail-title">{summary!.title}</h2><div className="gkm-detail-branches"><code title={summary!.sourceBranch}>{summary!.sourceBranch}</code><ArrowRight size={13} aria-hidden="true" /><code title={summary!.targetBranch}>{summary!.targetBranch}</code><span>{tf("由 {0} 发起", summary!.author.name || summary!.author.username)}</span></div></header>
+    <header className="gkm-detail-head">
+      {snapshot?.instanceUrl && snapshot.user && <div className="gkm-detail-account">@{snapshot.user.username} · {new URL(snapshot.instanceUrl).host}</div>}
+      <div className="gkm-detail-kicker"><GitPullRequest size={15} aria-hidden="true" /><span className="gkm-detail-project" title={summary!.projectPathWithNamespace}>{summary!.projectPathWithNamespace}</span><span>!{summary!.iid}</span><span className="gkm-tag">{tx(alreadyMerged ? "已合并" : remoteState === "closed" ? "已关闭" : summary!.draft ? "草稿" : "开放")}</span>{summary!.roles.map(role => <span className="gkm-role" key={role}>{roleLabel(role)}</span>)}</div><h2 ref={titleRef} tabIndex={-1} id="gkm-detail-title">{summary!.title}</h2><div className="gkm-detail-branches"><code title={summary!.sourceBranch}>{summary!.sourceBranch}</code><ArrowRight size={13} aria-hidden="true" /><code title={summary!.targetBranch}>{summary!.targetBranch}</code><span>{tf("由 {0} 发起", summary!.author.name || summary!.author.username)}</span></div></header>
     {globalMessage && globalMessage !== diffMessage && <Banner tone="error">{globalMessage}</Banner>}
     {snapshot?.stale && !snapshot.error && <Banner>{tx("缓存可能已过期，刷新后确认最新状态。")}</Banner>}
     {noticeMessage && noticeMessage !== globalMessage && noticeMessage !== diffMessage && <Banner tone="error">{noticeMessage}</Banner>}

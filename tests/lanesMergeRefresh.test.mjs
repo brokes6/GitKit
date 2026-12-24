@@ -31,7 +31,7 @@ function harness(state, project = "team/repo", otherRemotes = []) {
   const cache = new Map([["/other", { remotes: otherRemotes }]]);
   cache.delete = p => invalidated.push(p);
   const context = {
-    mr:{merge:async () => ({state, summary})}, glabInstance:"https://gitlab.test",
+    mr:{snapshot:{instanceUrl:"https://gitlab.test"}, merge:async () => ({state, summary})},
     useCallback:fn => fn, useMemo:read => read(), useRef:current => ({ current }),
     useEffect: effect => { reconcile = effect; effect(); }, path:"/repo",
     projects:[{ path:"/repo" }, { path:"/other" }], remotes:[remote], prUrl:remote.url, requestRepository,
@@ -143,4 +143,15 @@ test("a previously open lane request ending after focus refresh triggers a remot
   onFocus();
   await settle();
   assert.deepEqual(ended, [[connection, topic]]);
+});
+
+test("identical MR numbers and project paths on different hosts refresh only their own remotes", async () => {
+  const h = harness("merged", "team/repo", [{ name: "other", url: "git@other.test:team/repo.git" }]);
+  h.context.mr.snapshot.instanceUrl = "https://other.test";
+  await h.context.merge({});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(h.fetched, [["git_refresh_remote_branches","/other","other",null]]);
+  h.context.mr.snapshot.instanceUrl = "https://gitlab.test";
+  await h.context.merge({});
+  assert.deepEqual(h.fetched[1], ["git_refresh_remote_branches","/repo","origin",null]);
 });

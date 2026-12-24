@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { AlertCircle, Copy, FolderGit2, RefreshCw } from "lucide-react";
-import type { Project } from "./App";
+import { AlertCircle, Copy, FolderGit2, History, RefreshCw } from "lucide-react";
+import type { Project, SettingsFormDialog } from "./App";
+import { DialogPresence } from "./DialogPresence";
 import { SettingsGroup, SettingsHeader, SettingsRow } from "./SettingsParts";
 import { getCurrentLanguage, tf, tx } from "./i18n";
 import { invoke } from "./git";
@@ -10,7 +11,49 @@ import { toast } from "./toast";
 type Access = "read" | "write" | "full";
 type Config = { enabled: boolean; port: number; access: Access; repositories: Record<string, string> };
 type Activity = { project: string; name: string; ok: boolean; time: number };
-type Status = { config: Config; running: boolean; error: string | null; lastCall: Activity | null; toolCount: number };
+type ActivityLog = { entries: Activity[]; error: boolean };
+type Status = { config: Config; running: boolean; error: string | null; toolCount: number };
+
+function activityProject(call: Activity) {
+  return call.name === "list_repositories" ? tx("项目列表") : call.project || "—";
+}
+
+function activityName(call: Activity) {
+  return call.name === "unknown" ? tx("未知工具") : call.name;
+}
+
+function ActivityList({ log }: { log?: ActivityLog }) {
+  const [onlyFailed, setOnlyFailed] = useState(false);
+  const entries = log?.entries ?? [];
+  const failed = entries.filter(call => !call.ok);
+  const visible = onlyFailed ? failed : entries;
+  const time = new Intl.DateTimeFormat(getCurrentLanguage(), {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  return <div className="gk-ai-log">
+    <div className="gk-ai-log-header">
+      <p className="gk-settings-description">{tx("仅在本机保留最近 100 条工具调用记录。")}</p>
+      <label><input type="checkbox" checked={onlyFailed} onChange={event => setOnlyFailed(event.target.checked)} />
+        {tf("仅看失败（{0}）", failed.length)}</label>
+    </div>
+    {log?.error && <p role="alert" className="gk-settings-error-box">{tx("无法读写本机日志，部分记录可能缺失。")}</p>}
+    {visible.length ? <ol key={String(onlyFailed)} tabIndex={0} aria-label={tx("调用日志")} className="gk-settings-sheet gk-ai-log-entries select-text">
+      {visible.map((call, index) => <li key={index} className="gk-setting-row">
+        <div className="gk-setting-copy">
+          <code className="gk-settings-mono">{activityName(call)}</code>
+          <p title={activityProject(call)}>{activityProject(call)}</p>
+        </div>
+        <time dateTime={new Date(call.time).toISOString()}>{time.format(call.time)}</time>
+        <span className="gk-settings-status-badge" data-state={call.ok ? "found" : "missing"}>
+          {call.ok ? tx("成功") : tx("失败")}
+        </span>
+      </li>)}
+    </ol> : <div className="gk-settings-empty" role="status">
+      <span className="gk-settings-empty-icon"><History size={17} /></span>
+      <p>{!log ? tx("正在读取日志…") : onlyFailed ? tx("没有失败的调用") : tx("暂无调用记录")}</p>
+    </div>}
+  </div>;
+}
 
 async function copyConnection(url: string, config: boolean) {
   // WebKit requires the clipboard write to start during the click. Resolve the
@@ -32,8 +75,10 @@ async function copyConnection(url: string, config: boolean) {
   }
 }
 
-export function AiSettings({ projects }: { projects: Project[] }) {
+export function AiSettings({ projects, Dialog }: { projects: Project[]; Dialog: typeof SettingsFormDialog }) {
   const [status, setStatus] = useState<Status>();
+  const [log, setLog] = useState<ActivityLog>();
+  const [showLog, setShowLog] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [port, setPort] = useState("");
@@ -41,15 +86,36 @@ export function AiSettings({ projects }: { projects: Project[] }) {
 
   useEffect(() => {
     let active = true;
-    void invoke<Status>("mcp_status").then(result => {
+    let revision = 0;
+    const refresh = () => {
+      const request = ++revision;
+      void invoke<Status>("mcp_status").then(result => {
+        if (!active || request !== revision) return;
+        setStatus(result);
+        setPort(value => value || String(result.config.port));
+      }).catch(e => { if (active && request === revision) setError(String(e)); });
+    };
+    refresh();
+    window.addEventListener("gitkit-mcp-synced", refresh);
+    return () => { active = false; window.removeEventListener("gitkit-mcp-synced", refresh); };
+  }, []);
+
+  useEffect(() => {
+    let revision = 0;
+    let active = true;
+    const refresh = async () => {
       if (!active) return;
-      setStatus(result);
-      setPort(String(result.config.port));
-    }).catch(e => { if (active) setError(String(e)); });
-    const subscription = listen<Activity>("mcp-activity", ({ payload }) => {
-      if (active) setStatus(prev => prev && { ...prev, lastCall: payload });
-    });
-    return () => { active = false; void subscription.then(unlisten => unlisten()); };
+      const request = ++revision;
+      try {
+        const snapshot = await invoke<ActivityLog>("mcp_activity");
+        if (active && request === revision) setLog(snapshot);
+      } catch {
+        if (active && request === revision) setLog(prev => ({ entries: prev?.entries ?? [], error: true }));
+      }
+    };
+    const subscription = listen("mcp-activity", refresh).catch(() => undefined);
+    void subscription.then(refresh);
+    return () => { active = false; void subscription.then(unlisten => unlisten?.()); };
   }, []);
 
   async function apply(change: Partial<Config> | "rotate") {
@@ -83,9 +149,11 @@ export function AiSettings({ projects }: { projects: Project[] }) {
     {error ? <p role="alert" className="gk-settings-error-box">{error}</p> : <p role="status">{tx("正在读取 MCP 设置…")}</p>}
   </section>;
 
-  const { config, running, lastCall } = status;
+  const { config, running } = status;
+  const lastCall = log?.entries[0];
   const { access, repositories } = config;
   const count = projects.filter(p => repositories[p.id] === p.path).length;
+  const excluded = projects.length - count;
   const url = "http://127.0.0.1:" + config.port + "/mcp";
   const validPort = /^\d+$/.test(port) && Number(port) >= 1024 && Number(port) <= 65535;
   const portChanged = Number(port) !== config.port;
@@ -130,6 +198,14 @@ export function AiSettings({ projects }: { projects: Project[] }) {
           </>}</div>
         </SettingsRow>
       </>}
+      <SettingsRow label={tx("调用日志")} description={lastCall
+        ? tf("最近调用 · {0} · {1} · {2} · {3}", new Date(lastCall.time).toLocaleString(getCurrentLanguage()),
+          activityProject(lastCall), activityName(lastCall), lastCall.ok ? tx("成功") : tx("失败"))
+        : tx("仅在本机保留最近 100 条工具调用记录。")}>
+        <button type="button" className="gk-settings-secondary" aria-haspopup="dialog" onClick={() => setShowLog(true)}>
+          <History size={14} aria-hidden="true" />{tx("查看日志")}
+        </button>
+      </SettingsRow>
     </SettingsGroup>
     {(error || status.error) && <div role="alert" className="gk-settings-error-box"><AlertCircle size={15} />{error || status.error}</div>}
 
@@ -152,9 +228,12 @@ export function AiSettings({ projects }: { projects: Project[] }) {
           <button type="button" className="gk-settings-secondary gk-settings-danger" onClick={() => void apply({ access: "full" })}>{tx("允许完整控制")}</button>
         </div>
       </SettingsRow>}
-      <SettingsRow label={tf("已授权 {0} 个项目", count)} description={!projects.length
-        ? tx("先在 GitKit 中打开一个项目。") : tx("所有客户端共用此权限，仅可访问勾选的项目。更改后请刷新客户端的工具列表。")}>
-        {count > 0 && <button className="gk-settings-quiet" type="button" disabled={busy} onClick={() => void apply({ repositories: {} })}>{tx("取消全选")}</button>}
+      <SettingsRow label={excluded ? tf("已授权 {0} 个项目，已排除 {1} 个", count, excluded) : tf("已授权 {0} 个项目", count)}
+        description={tx("所有客户端默认可访问当前和新增项目。取消勾选即可排除。")}>
+        {projects.length > 0 && <button className="gk-settings-quiet" type="button" disabled={busy}
+          onClick={() => void apply({ repositories: excluded ? Object.fromEntries(projects.map(p => [p.id, p.path])) : {} })}>
+          {excluded ? tx("全选") : tx("取消全选")}
+        </button>}
       </SettingsRow>
       {projects.map(project => <label key={project.id} className="gk-setting-row gk-ai-project">
         <FolderGit2 size={16} aria-hidden="true" />
@@ -173,9 +252,8 @@ export function AiSettings({ projects }: { projects: Project[] }) {
           }} />
       </label>)}
     </SettingsGroup>
-    {lastCall && <p aria-live="polite" className="gk-settings-description">
-      {tf("最近调用 · {0} · {1} · {2} · {3}", new Date(lastCall.time).toLocaleString(getCurrentLanguage()), lastCall.project, lastCall.name,
-        lastCall.ok ? tx("成功") : tx("失败"))}
-    </p>}
+    <DialogPresence>{showLog ? <Dialog title={tx("调用日志")} Icon={History} width={560} onClose={() => setShowLog(false)}>
+      <ActivityList log={log} />
+    </Dialog> : null}</DialogPresence>
   </section>;
 }

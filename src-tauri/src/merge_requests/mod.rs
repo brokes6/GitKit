@@ -1,4 +1,4 @@
-//! One native MR inbox scheduler. It never fetches or changes the local repository.
+//! An independent native MR inbox scheduler for each connected GitLab host. It never fetches or changes the local repository.
 pub mod api;
 
 use crate::review_sound::ReviewSound;
@@ -143,7 +143,7 @@ struct Inner {
     revision: u64,
     active: Option<Active>,
     caches: HashMap<String, Cache>,
-    seen: SeenStore,
+    seen: Arc<Mutex<SeenStore>>,
     file: PathBuf,
     persistence_error: Option<String>,
     visibility: Visibility,
@@ -205,7 +205,92 @@ struct Service {
 }
 
 #[derive(Clone)]
-pub struct MrState(Arc<Service>);
+pub struct MrState(Arc<Mutex<Inboxes>>);
+
+#[derive(Default)]
+struct Inboxes {
+    // Only configuration uses URLs. Every read, mutation and notice uses a
+    // process-wide unique epoch, even when two servers use identical MR ids.
+    instances: HashSet<String>,
+    services: HashMap<String, Arc<Service>>,
+    session: u64,
+    next_epoch: u64,
+    seen: Arc<Mutex<SeenStore>>,
+    file: PathBuf,
+    persistence_error: Option<String>,
+    notifications_enabled: bool,
+    notification_sound: Option<ReviewSound>,
+    sleeping: bool,
+}
+
+impl Inboxes {
+    fn configure(&mut self, session: u64, config: Config, initial: Presence) -> Result<(Arc<Service>, bool), ApiError> {
+        let api_config = api::Config {
+            url: config.url, token: String::new(), cli_user: Some(config.user_id),
+        };
+        let instance = api::validate_config(&api_config)?;
+        if session != self.session || !self.instances.contains(&instance) {
+            return Err(error("stale", "GitLab 账号已切换，请重新打开合并请求"));
+        }
+        let service = match self.services.get(&instance) {
+            Some(existing) => existing.clone(),
+            None => {
+                let service = new_service(self, initial);
+                self.services.insert(instance.clone(), service.clone());
+                service
+            }
+        };
+        let active = Active {
+            key: context_key(&format!("{}:{}", config.account_key, config.user_id), &instance),
+            config: api_config, account_key: config.account_key, instance,
+            fingerprint: digest(&config.user_id.to_string()), identity_verified: false,
+        };
+        let mut inner = service.lock();
+        let recovering = config.reconnect && inner.caches.get(&active.key)
+            .and_then(|cache| cache.error.as_ref())
+            .is_some_and(|failure| failure.kind == "unauthorized");
+        if recovering {
+            inner.account_stops.remove(&account_stop_key(&active));
+        } else if inner.active.as_ref().is_some_and(|old| old.key == active.key && old.config == active.config) {
+            drop(inner);
+            return Ok((service, false));
+        }
+        let start = inner.active.is_none();
+        self.next_epoch += 1;
+        inner.activate(active, self.next_epoch);
+        drop(inner);
+        Ok((service, start))
+    }
+
+    fn retain_instances(&mut self, instances: HashSet<String>) -> u64 {
+        self.session += 1;
+        self.services.retain(|url, service| {
+            if instances.contains(url) { return true; }
+            // Invalidate outstanding responses before waking the scheduler to exit.
+            let mut inner = service.lock();
+            inner.epoch = 0;
+            inner.active = None;
+            inner.pending_notices.clear();
+            service.changed.notify_one();
+            false
+        });
+        self.instances = instances;
+        self.session
+    }
+}
+
+impl MrState {
+    fn inboxes(&self) -> std::sync::MutexGuard<'_, Inboxes> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn service(&self, epoch: u64) -> Result<Arc<Service>, ApiError> {
+        self.inboxes().services.values()
+            .find(|service| epoch != 0 && service.lock().epoch == epoch)
+            .cloned()
+            .ok_or_else(|| error("stale", "GitLab 账号已切换，请重新打开合并请求"))
+    }
+}
 
 #[derive(Clone)]
 struct Context {
@@ -360,7 +445,7 @@ pub(crate) fn system_notification(app: &tauri::AppHandle, title: &str, body: &st
 pub(crate) fn play_review_sound(app: &tauri::AppHandle) {
     let state = app.state::<MrState>();
     let sound = {
-        let inner = state.0.lock();
+        let inner = state.inboxes();
         if !inner.notifications_enabled {
             return;
         }
@@ -383,6 +468,11 @@ fn notify_review(app: &tauri::AppHandle, service: &Arc<Service>, mut notice: Rev
         let mut inner = service.lock();
         if !inner.notifications_enabled || inner.epoch != notice.epoch {
             return;
+        }
+        if let Some(account) = inner.cache().and_then(|cache| cache.user.as_ref()) {
+            if let Some(active) = &inner.active {
+                notice.description = format!("@{} · {} · {}", account.username, active.instance, notice.description);
+            }
         }
         inner.notice_seq += 1;
         notice.notice_id = inner.notice_seq;
@@ -660,12 +750,57 @@ fn retain_recent<K: Eq + std::hash::Hash + Clone, T>(map: &mut HashMap<K, Cached
 }
 
 impl Inner {
+    fn activate(&mut self, active: Active, epoch: u64) {
+        self.epoch = epoch;
+        self.write_generation += 1;
+        self.visibility.detail_id = None;
+        self.visibility.list_open = false;
+        self.retry_after = 0;
+        self.failures = 0;
+        self.detail_failures = 0;
+        self.detail_retry_after = 0;
+        // Probe backoff and unacknowledged notices never cross accounts.
+        self.probe_failures = 0;
+        self.probe_retry_after = 0;
+        self.next_probe = now();
+        self.pending_notices.clear();
+        let cache = self.caches.entry(active.key.clone()).or_default();
+        // A replacement token must prove its provider identity before showing old data.
+        if cache.fingerprint != active.fingerprint {
+            *cache = Cache::default();
+        }
+        cache.fingerprint = active.fingerprint.clone();
+        cache.used_at = now();
+        self.stopped = self.account_stops.contains(&account_stop_key(&active));
+        if self.stopped {
+            let forbidden = cache.error.as_ref().is_some_and(|failure| failure.kind == "forbidden");
+            cache.error = Some(if forbidden {
+                error("forbidden", "GitLab 合并请求读取权限不足，请检查账号权限")
+            } else {
+                error("unauthorized", "该 GitLab 账号认证已失效，请更新凭据")
+            });
+            cache.stale = true;
+        }
+        // A user change on the same host invalidates the previous review payloads.
+        for (key, cache) in &mut self.caches {
+            if key != &active.key {
+                cache.details.clear();
+                cache.diffs.clear();
+                cache.discussions.clear();
+            }
+        }
+        self.active = Some(active);
+        self.trim_accounts();
+        self.trim_budget(CACHE_BUDGET);
+        self.replan(true);
+    }
+
     fn cache(&self) -> Option<&Cache> {
         self.active.as_ref().and_then(|a| self.caches.get(&a.key))
     }
     fn project_inbox(&self, instance: &str, path: &str) -> Result<(u64, Vec<Summary>), String> {
         let active = self.active.as_ref().filter(|a| a.instance == instance)
-            .ok_or("Select this GitLab instance in the GitKit inbox first")?;
+            .ok_or("Connect this GitLab instance in GitKit first")?;
         if !active.identity_verified || self.stopped {
             return Err("Refresh the GitLab inbox to verify the active account".into());
         }
@@ -695,9 +830,10 @@ impl Inner {
     fn snapshot(&self) -> Snapshot {
         let cache = self.cache();
         let items = cache.map_or_else(Vec::new, |c| c.items.clone());
+        let seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
         let viewed = cache
             .and_then(|c| c.seen_key.as_ref())
-            .and_then(|key| self.seen.accounts.get(key));
+            .and_then(|key| seen.accounts.get(key));
         let unseen_ids: Vec<_> = items
             .iter()
             .filter(|item| {
@@ -794,15 +930,16 @@ impl Inner {
             && self.active.as_ref().is_some_and(|a| a.key == context.key)
     }
     fn save_seen(&mut self) {
-        while self.seen.accounts.len() > MAX_SEEN_ACCOUNTS {
-            let key = self
-                .seen
-                .accounts
+        // Hold the shared store through the rename. Concurrent inboxes must
+        // never overwrite another account's read or notification baseline.
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        while seen.accounts.len() > MAX_SEEN_ACCOUNTS {
+            let key = seen.accounts
                 .iter()
                 .min_by_key(|(_, entry)| entry.used_at)
                 .map(|(key, _)| key.clone());
             if let Some(key) = key {
-                self.seen.accounts.remove(&key);
+                seen.accounts.remove(&key);
             }
         }
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
@@ -810,7 +947,7 @@ impl Inner {
                 std::fs::create_dir_all(parent)?;
             }
             let temporary = self.file.with_extension("json.tmp");
-            std::fs::write(&temporary, serde_json::to_vec(&self.seen)?)?;
+            std::fs::write(&temporary, serde_json::to_vec(&*seen)?)?;
             std::fs::rename(temporary, &self.file)?;
             Ok(())
         })();
@@ -824,10 +961,12 @@ impl Inner {
             return false;
         }
         let key = self.cache().and_then(|cache| cache.seen_key.clone());
-        if let Some(entry) = key.and_then(|key| self.seen.accounts.get_mut(&key)) {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = key.and_then(|key| seen.accounts.get_mut(&key)) {
             if entry.viewed.insert(mr_id) {
                 self.data_revision += 1;
                 entry.used_at = now();
+                drop(seen);
                 self.save_seen();
                 return true;
             }
@@ -895,7 +1034,7 @@ impl Inner {
             .map(|(key, cache)| key.len() + cache_bytes(cache))
             .sum::<usize>()
             + self
-                .seen
+                .seen.lock().unwrap_or_else(|e| e.into_inner())
                 .accounts
                 .iter()
                 .map(|(key, entry)| {
@@ -1052,22 +1191,36 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (SeenStore::default(), None),
         Err(e) => (SeenStore::default(), Some(e.to_string())),
     };
-    let initial = presence(app);
-    let service = Arc::new(Service {
+    let state = MrState(Arc::new(Mutex::new(Inboxes {
+        seen: Arc::new(Mutex::new(seen)), file, persistence_error, ..Default::default()
+    })));
+    app.manage(state.clone());
+    if let Some(window) = app.get_webview_window("main") {
+        window.on_window_event(move |_| {
+            for service in state.inboxes().services.values() {
+                service.changed.notify_one();
+            }
+        });
+    }
+    Ok(())
+}
+
+fn new_service(inboxes: &Inboxes, initial: Presence) -> Arc<Service> {
+    Arc::new(Service {
         inner: Mutex::new(Inner {
             epoch: 0,
             revision: 0,
             active: None,
             caches: HashMap::new(),
-            seen,
-            file,
-            persistence_error,
+            seen: inboxes.seen.clone(),
+            file: inboxes.file.clone(),
+            persistence_error: inboxes.persistence_error.clone(),
             visibility: Visibility {
                 online: true,
                 ..Visibility::default()
             },
             foreground: initial == Presence::Focused,
-            sleeping: false,
+            sleeping: inboxes.sleeping,
             resume_after: 0,
             retry_after: 0,
             failures: 0,
@@ -1086,8 +1239,8 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             probe_failures: 0,
             probe_retry_after: 0,
             // The renderer applies its persisted preference before alerts may be sent.
-            notifications_enabled: false,
-            notification_sound: None,
+            notifications_enabled: inboxes.notifications_enabled,
+            notification_sound: inboxes.notification_sound,
             notice_seq: 0,
             pending_notices: HashMap::new(),
         }),
@@ -1099,33 +1252,23 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         discussion_gate: AsyncMutex::new(()),
         mutation_gate: AsyncMutex::new(()),
         probe_gate: AsyncMutex::new(()),
-    });
-    app.manage(MrState(service.clone()));
-    if let Some(window) = app.get_webview_window("main") {
-        let service = service.clone();
-        window.on_window_event(move |_| {
-            service.changed.notify_one();
-        });
-    }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        scheduler(app, service).await;
-    });
-    Ok(())
+    })
 }
 
 pub fn power_changed(app: &tauri::AppHandle, sleeping: bool) {
     if let Some(state) = app.try_state::<MrState>() {
-        let mut inner = state.0.lock();
-        inner.write_generation += 1;
-        inner.sleeping = sleeping;
-        inner.resume_after = now().saturating_add(COOLDOWN);
-        inner.next_list = inner.resume_after;
-        inner.next_detail = inner.resume_after;
-        // Waking checks assignments as soon as the grace period ends.
-        inner.next_probe = inner.resume_after;
-        drop(inner);
-        state.0.changed.notify_one();
+        let mut inboxes = state.inboxes();
+        inboxes.sleeping = sleeping;
+        for service in inboxes.services.values() {
+            let mut inner = service.lock();
+            inner.write_generation += 1;
+            inner.sleeping = sleeping;
+            inner.resume_after = now().saturating_add(COOLDOWN);
+            inner.next_list = inner.resume_after;
+            inner.next_detail = inner.resume_after;
+            inner.next_probe = inner.resume_after;
+            service.changed.notify_one();
+        }
     }
 }
 
@@ -1136,6 +1279,7 @@ async fn scheduler(app: tauri::AppHandle, service: Arc<Service>) {
         let foreground = presence == Presence::Focused;
         let plan = {
             let mut inner = service.lock();
+            if inner.active.is_none() { return; }
             if inner.foreground != foreground {
                 inner.foreground = foreground;
                 inner.replan(foreground);
@@ -1357,9 +1501,11 @@ async fn refresh_list(
             );
             let current: HashSet<_> = list.items.iter().map(|item| item.id).collect();
             let english = inner.visibility.language.as_deref() == Some("en");
-            let entry = inner.seen.accounts.entry(key.clone()).or_default();
+            let mut seen = inner.seen.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = seen.accounts.entry(key.clone()).or_default();
             let read_changed = reconcile_seen(entry, &current, at);
             let (reviews_changed, new_notice) = reconcile_reviews(entry, &list.items, list.user.id, epoch, english);
+            drop(seen);
             notice = new_notice;
             let changed = inner.cache().is_none_or(|cache| {
                 cache.user.as_ref() != Some(&list.user)
@@ -1572,20 +1718,33 @@ fn update_summary(cache: &mut Cache, mut summary: Summary) -> bool {
 }
 
 #[tauri::command]
-pub fn mr_snapshot(state: tauri::State<'_, MrState>) -> Snapshot {
-    state.0.lock().snapshot()
+pub fn mr_set_instances(state: tauri::State<'_, MrState>, urls: Vec<String>) -> Result<u64, ApiError> {
+    let instances = urls.iter().map(|url| {
+        crate::glab::cli_endpoint(url).map(|url| url.origin().ascii_serialization())
+            .map_err(|message| error("invalid_config", &message))
+    }).collect::<Result<HashSet<_>, _>>()?;
+    Ok(state.inboxes().retain_instances(instances))
+}
+
+#[tauri::command]
+pub fn mr_snapshot(state: tauri::State<'_, MrState>, epoch: u64) -> Result<Snapshot, ApiError> {
+    let service = state.service(epoch)?;
+    let inner = service.lock();
+    inner.context(epoch, true)?;
+    Ok(inner.snapshot())
 }
 
 impl MrState {
-    /// Restrict external readers to one configured GitLab project. Keep the
-    /// account epoch so a switch invalidates every subsequent inbox operation.
     pub(crate) fn project_inbox(&self, instance: &str, path: &str) -> Result<(u64, Vec<Summary>), String> {
-        self.0.lock().project_inbox(instance, path)
+        let inboxes = self.inboxes();
+        let service = inboxes.services.get(instance).ok_or("GitLab inbox is not loaded")?;
+        let result = service.lock().project_inbox(instance, path);
+        result
     }
 
     pub(crate) async fn review_detail(&self, app: &tauri::AppHandle, id: u64, epoch: u64) -> Result<Detail, ApiError> {
         // Reading a review through MCP should not mark it as seen in the UI.
-        load_detail(app, &self.0, id, epoch, true, false).await
+        load_detail(app, &self.service(epoch)?, id, epoch, true, false).await
     }
 }
 
@@ -1593,134 +1752,19 @@ impl MrState {
 pub fn mr_configure(
     app: tauri::AppHandle,
     state: tauri::State<'_, MrState>,
-    config: Option<Config>,
+    session: u64,
+    config: Config,
 ) -> Result<Snapshot, ApiError> {
-    let reconnect = config.as_ref().is_some_and(|config| config.reconnect);
-    let active = match config {
-        Some(config) => {
-            let api_config = api::Config {
-                url: config.url,
-                token: String::new(),
-                cli_user: Some(config.user_id),
-            };
-            let canonical = match api::validate_config(&api_config) {
-                Ok(canonical) => canonical,
-                Err(failure) => {
-                    let mut inner = state.0.lock();
-                    inner.epoch += 1;
-                    inner.write_generation += 1;
-                    inner.active = None;
-                    inner.visibility.detail_id = None;
-                    inner.visibility.list_open = false;
-                    inner.publish(&app);
-                    drop(inner);
-                    state.0.changed.notify_one();
-                    return Err(failure);
-                }
-            };
-            let key = context_key(&format!("{}:{}", config.account_key, config.user_id), &canonical);
-            let instance = canonical;
-            let fingerprint = digest(&config.user_id.to_string());
-            Some(Active {
-                config: api_config,
-                account_key: config.account_key,
-                key,
-                instance,
-                fingerprint,
-                identity_verified: false,
-            })
-        }
-        None => None,
-    };
-    let mut inner = state.0.lock();
-    let same = match (&inner.active, &active) {
-        (Some(old), Some(new)) => {
-            old.key == new.key && old.fingerprint == new.fingerprint && old.config == new.config
-        }
-        (None, None) => true,
-        _ => false,
-    };
-    let recovering = reconnect && active.as_ref()
-        .and_then(|active| inner.caches.get(&active.key))
-        .and_then(|cache| cache.error.as_ref())
-        .is_some_and(|failure| failure.kind == "unauthorized");
-    if recovering {
-        if let Some(active) = &active {
-            inner.account_stops.remove(&account_stop_key(active));
-        }
-    }
-    if same && !recovering {
-        if let (Some(old), Some(mut active)) = (&inner.active, active) {
-            active.identity_verified = old.identity_verified;
-            inner.active = Some(active);
-        }
-        inner.publish(&app);
-        return Ok(inner.snapshot());
-    }
-    inner.epoch += 1;
-    inner.write_generation += 1;
-    inner.active = active;
-    inner.visibility.detail_id = None;
-    inner.visibility.list_open = false;
-    inner.retry_after = 0;
-    inner.failures = 0;
-    inner.detail_failures = 0;
-    inner.detail_retry_after = 0;
-    inner.stopped = false;
-    // Probe backoff and unacknowledged notices never cross accounts.
-    inner.probe_failures = 0;
-    inner.probe_retry_after = 0;
-    inner.next_probe = now();
-    inner.pending_notices.clear();
-    if let Some(active) = inner.active.clone() {
-        let cache = inner.caches.entry(active.key.clone()).or_default();
-        // A replacement token must prove its provider identity before showing old data.
-        if cache.fingerprint != active.fingerprint {
-            *cache = Cache::default();
-        }
-        cache.fingerprint = active.fingerprint.clone();
-        cache.used_at = now();
-        inner.stopped = inner.account_stops.contains(&account_stop_key(&active));
-        if inner.stopped {
-            let forbidden = inner
-                .caches
-                .get(&active.key)
-                .and_then(|cache| cache.error.as_ref())
-                .is_some_and(|failure| failure.kind == "forbidden");
-            let kind = if forbidden {
-                "forbidden"
-            } else {
-                "unauthorized"
-            };
-            if let Some(cache) = inner.caches.get_mut(&active.key) {
-                cache.error = Some(error(
-                    kind,
-                    if kind == "unauthorized" {
-                        "该 GitLab 账号认证已失效，请更新凭据"
-                    } else {
-                        "GitLab 合并请求读取权限不足，请检查账号权限"
-                    },
-                ));
-                cache.stale = true;
-            }
-        }
-    }
-    // Account summaries survive switching; large on-demand payloads do not accumulate across accounts.
-    let active_key = inner.active.as_ref().map(|a| a.key.clone());
-    for (key, cache) in &mut inner.caches {
-        if Some(key) != active_key.as_ref() {
-            cache.details.clear();
-            cache.diffs.clear();
-            cache.discussions.clear();
-        }
-    }
-    inner.trim_accounts();
-    inner.trim_budget(CACHE_BUDGET);
-    inner.replan(true);
+    let initial = presence(&app);
+    let (service, start) = state.inboxes().configure(session, config, initial)?;
+    let mut inner = service.lock();
     inner.publish(&app);
     let snapshot = inner.snapshot();
     drop(inner);
-    state.0.changed.notify_one();
+    service.changed.notify_one();
+    if start {
+        tauri::async_runtime::spawn(scheduler(app, service));
+    }
     Ok(snapshot)
 }
 
@@ -1728,9 +1772,12 @@ pub fn mr_configure(
 pub fn mr_visibility(
     app: tauri::AppHandle,
     state: tauri::State<'_, MrState>,
+    epoch: u64,
     mut visibility: Visibility,
-) -> Snapshot {
-    let mut inner = state.0.lock();
+) -> Result<(), ApiError> {
+    let service = state.service(epoch)?;
+    let mut inner = service.lock();
+    inner.context(epoch, true)?;
     visibility.detail_id = visibility
         .detail_id
         .filter(|mr_id| inner.request(*mr_id).is_ok());
@@ -1744,10 +1791,8 @@ pub fn mr_visibility(
     }
     inner.replan(opened || wake);
     inner.publish(&app);
-    let snapshot = inner.snapshot();
-    drop(inner);
-    state.0.changed.notify_one();
-    snapshot
+    service.changed.notify_one();
+    Ok(())
 }
 
 /// Global switch for review/assignment notices. Disabling never pauses the
@@ -1755,11 +1800,16 @@ pub fn mr_visibility(
 /// assignments that arrived while notifications were off.
 #[tauri::command]
 pub fn mr_set_notifications(state: tauri::State<'_, MrState>, enabled: bool, sound: Option<ReviewSound>) -> bool {
-    let mut inner = state.0.lock();
-    inner.notifications_enabled = enabled;
-    inner.notification_sound = sound;
-    if !enabled {
-        inner.pending_notices.clear();
+    let mut inboxes = state.inboxes();
+    inboxes.notifications_enabled = enabled;
+    inboxes.notification_sound = sound;
+    for service in inboxes.services.values() {
+        let mut inner = service.lock();
+        inner.notifications_enabled = enabled;
+        inner.notification_sound = sound;
+        if !enabled {
+            inner.pending_notices.clear();
+        }
     }
     enabled
 }
@@ -1791,17 +1841,17 @@ pub async fn mr_preview_notification_sound(app: tauri::AppHandle, sound: ReviewS
 /// notification, or belongs to another account epoch.
 #[tauri::command]
 pub fn mr_ack_notification(state: tauri::State<'_, MrState>, epoch: u64, notice_id: u64) -> bool {
-    state.0.lock().acknowledge_notice(epoch, notice_id)
+    state.service(epoch).is_ok_and(|service| service.lock().acknowledge_notice(epoch, notice_id))
 }
 
 #[tauri::command]
 pub async fn mr_refresh(
     app: tauri::AppHandle,
     state: tauri::State<'_, MrState>,
+    epoch: u64,
     force: Option<bool>,
 ) -> Result<Snapshot, ApiError> {
-    let service = state.0.clone();
-    let epoch = service.lock().epoch;
+    let service = state.service(epoch)?;
     refresh_list(&app, &service, epoch, force.unwrap_or(false), true).await
 }
 
@@ -1812,7 +1862,8 @@ pub fn mr_mark_viewed(
     mr_id: u64,
     epoch: u64,
 ) -> Result<Snapshot, ApiError> {
-    let mut inner = state.0.lock();
+    let service = state.service(epoch)?;
+    let mut inner = service.lock();
     inner.context(epoch, true)?;
     if !inner.cache().is_some_and(|cache| {
         cache.items.iter().any(|row| row.id == mr_id) || cache.details.contains_key(&mr_id)
@@ -1834,7 +1885,7 @@ pub async fn mr_detail(
 ) -> Result<Detail, ApiError> {
     load_detail(
         &app,
-        &state.0.clone(),
+        &state.service(epoch)?,
         mr_id,
         epoch,
         force.unwrap_or(false),
@@ -1850,7 +1901,7 @@ pub async fn mr_commit_messages(
     mr_id: u64,
     epoch: u64,
 ) -> Result<api::CommitMessages, ApiError> {
-    let service = state.0.clone();
+    let service = state.service(epoch)?;
     let _gate = service.detail_gate.lock().await;
     let (context, known, user_id) = {
         let inner = service.lock();
@@ -1912,7 +1963,7 @@ pub async fn mr_diffs(
     version_id: u64,
     epoch: u64,
 ) -> Result<DiffVersion, ApiError> {
-    let service = state.0.clone();
+    let service = state.service(epoch)?;
     // A cached review should not queue behind an unrelated slow download.
     // Recheck inside the gate so simultaneous misses fetch the version once.
     let lookup = || {
@@ -2024,7 +2075,7 @@ pub async fn mr_download_diff(
     reviewed_refs: api::DiffRefs,
     expected_target_branch: String,
 ) -> Result<Option<DownloadedDiff>, ApiError> {
-    let service = state.0.clone();
+    let service = state.service(epoch)?;
     let _gate = service
         .download_gate
         .try_lock()
@@ -2126,7 +2177,7 @@ pub async fn mr_discussions(
     force: Option<bool>,
 ) -> Result<Vec<Discussion>, ApiError> {
     let requested_at = now();
-    let service = state.0.clone();
+    let service = state.service(epoch)?;
     let _gate = service.discussion_gate.lock().await;
     let (context, request) = {
         let inner = service.lock();
@@ -2194,7 +2245,7 @@ pub async fn mr_create_diff_comment(
     body: String,
 ) -> Result<DiffCommentResult, ApiError> {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let service = state.0.clone();
+    let service = state.service(epoch)?;
     let _gate = service
         .mutation_gate
         .try_lock()
@@ -2302,7 +2353,7 @@ pub async fn mr_merge(
     merge_commit_message: Option<String>,
     squash_commit_message: Option<String>,
 ) -> Result<MergeResult, ApiError> {
-    let service = state.0.clone();
+    let service = state.service(epoch)?;
     let _gate = service
         .mutation_gate
         .try_lock()
@@ -2596,7 +2647,7 @@ pub async fn mr_participant_candidates(
     query: String,
     page: u64,
 ) -> Result<api::ParticipantCandidates, ApiError> {
-    let service = state.0.clone();
+    let service = state.service(epoch)?;
     let (context, request) = {
         let inner = service.lock();
         (inner.context(epoch, false)?, inner.request(mr_id)?)
@@ -2636,7 +2687,7 @@ pub async fn mr_update_participants(
 ) -> Result<ActionResult, ApiError> {
     perform_action(
         &app,
-        &state.0.clone(),
+        &state.service(epoch)?,
         mr_id,
         epoch,
         Action::UpdateParticipants {
@@ -2655,7 +2706,7 @@ pub async fn mr_close(
     mr_id: u64,
     epoch: u64,
 ) -> Result<ActionResult, ApiError> {
-    perform_action(&app, &state.0.clone(), mr_id, epoch, Action::Close).await
+    perform_action(&app, &state.service(epoch)?, mr_id, epoch, Action::Close).await
 }
 
 #[tauri::command]
@@ -2671,7 +2722,7 @@ pub async fn mr_approve(
 ) -> Result<ActionResult, ApiError> {
     perform_action(
         &app,
-        &state.0.clone(),
+        &state.service(epoch)?,
         mr_id,
         epoch,
         Action::Approve {
@@ -2686,7 +2737,8 @@ pub async fn mr_approve(
 
 #[tauri::command]
 pub fn mr_open(state: tauri::State<'_, MrState>, mr_id: u64, epoch: u64) -> Result<(), ApiError> {
-    let inner = state.0.lock();
+    let service = state.service(epoch)?;
+    let inner = service.lock();
     let context = inner.context(epoch, true)?;
     let cache = inner
         .cache()
@@ -2748,7 +2800,7 @@ mod tests {
             revision: 0,
             active: Some(active),
             caches,
-            seen: SeenStore::default(),
+            seen: Default::default(),
             file: PathBuf::new(),
             persistence_error: None,
             visibility: Visibility {
@@ -2807,6 +2859,69 @@ mod tests {
             web_url: "https://gitlab.example/team/project/-/merge_requests/1".into(),
             pipeline_status: None,
         }
+    }
+
+    fn account(url: &str, user_id: u64) -> Config {
+        Config { account_key: "gitlab".into(), url: url.into(), user_id, reconnect: true }
+    }
+
+    #[test]
+    fn inboxes_isolate_same_ids_route_mcp_and_retire_only_removed_hosts() {
+        let a = "https://first.example";
+        let b = "https://second.example";
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("seen.json");
+        let state = MrState(Arc::new(Mutex::new(Inboxes {
+            file: file.clone(), notifications_enabled: true, ..Default::default()
+        })));
+        let session = state.inboxes().retain_instances(HashSet::from([a.into(), b.into()]));
+        let connect = |url, user| state.inboxes().configure(session, account(url, user), Presence::Focused).unwrap();
+        let (first, start) = connect(a, 7);
+        assert!(start);
+        let (second, start) = connect(b, 7);
+        assert!(start);
+        assert!(!connect(a, 7).1);
+        for (service, title) in [(&first, "one"), (&second, "two")] {
+            let mut inner = service.lock();
+            assert!(inner.notifications_enabled);
+            let active = inner.active.as_mut().unwrap();
+            active.identity_verified = true;
+            let key = active.key.clone();
+            let seen = seen_key(active, 7);
+            inner.seen.lock().unwrap().accounts.insert(seen.clone(), SeenEntry {
+                initialized: true, ..Default::default()
+            });
+            let cache = inner.caches.get_mut(&key).unwrap();
+            cache.seen_key = Some(seen);
+            let mut item = row(42, 0);
+            item.title = title.into();
+            cache.items.push(item);
+        }
+        let (ea, rows_a) = state.project_inbox(a, "team/project").unwrap();
+        let (eb, rows_b) = state.project_inbox(b, "team/project").unwrap();
+        assert_ne!(ea, eb);
+        assert_eq!(rows_a[0].title, "one");
+        assert_eq!(rows_b[0].title, "two");
+        assert!(state.service(ea).unwrap().lock().mark_viewed(42));
+        assert_eq!(second.lock().snapshot().unseen_ids, vec![42]);
+        assert!(state.service(eb).unwrap().lock().mark_viewed(42));
+        let saved: SeenStore = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(saved.accounts.len(), 2);
+        assert!(saved.accounts.values().all(|entry| entry.viewed.contains(&42)));
+
+        let pending = first.lock().context(ea, false).unwrap();
+        let next = state.inboxes().retain_instances(HashSet::from([b.into()]));
+        assert!(!first.lock().accepts(&pending));
+        assert!(state.service(ea).is_err());
+        assert!(state.project_inbox(a, "team/project").is_err());
+        assert!(state.inboxes().configure(session, account(a, 7), Presence::Focused).is_err());
+        assert!(state.inboxes().configure(next, account(a, 7), Presence::Focused).is_err());
+        assert!(Arc::ptr_eq(&state.service(eb).unwrap(), &second));
+        let (changed, start) = state.inboxes().configure(next, account(b, 8), Presence::Focused).unwrap();
+        assert!(!start);
+        assert!(changed.lock().snapshot().items.is_empty());
+        assert!(state.service(eb).is_err());
+        assert!(state.service(0).is_err());
     }
 
     #[test]
@@ -3044,7 +3159,7 @@ mod tests {
                 at: 20,
             },
         );
-        inner.seen.accounts.insert(
+        inner.seen.lock().unwrap().accounts.insert(
             viewed_key,
             SeenEntry {
                 initialized: true,

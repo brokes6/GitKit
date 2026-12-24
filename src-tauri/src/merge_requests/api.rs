@@ -961,7 +961,6 @@ struct RawProject {
     id: u64,
     path_with_namespace: String,
     squash_option: Option<String>,
-    remove_source_branch_after_merge: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -1013,8 +1012,6 @@ struct RawMergeRequest {
     has_conflicts: Option<bool>,
     diff_refs: Option<Value>,
     squash: Option<bool>,
-    should_remove_source_branch: Option<bool>,
-    force_remove_source_branch: Option<bool>,
     source_project_id: Option<u64>,
     merge_commit_message: Option<String>,
     squash_commit_message: Option<String>,
@@ -1509,7 +1506,6 @@ async fn load_detail(
     };
     let delete_source_allowed = source_deletion_allowed(context, &request).await?;
     let blocked_reasons = merge_blockers(&request, &project, &approvals);
-    let delete_source_required = request.force_remove_source_branch.unwrap_or(false);
     let diff_refs = request
         .diff_refs
         .and_then(|value| decode::<RawRefs>(value).ok())
@@ -1556,11 +1552,10 @@ async fn load_detail(
         diff_versions,
         squash_policy,
         squash,
-        delete_source_default: delete_source_required
-            || request
-                .should_remove_source_branch
-                .unwrap_or(project.remove_source_branch_after_merge.unwrap_or(false)),
-        delete_source_required,
+        // Keep the response shape for MCP clients. GitLab's force_remove_source_branch
+        // is a fallback when no explicit choice is sent, not a project requirement.
+        delete_source_default: false,
+        delete_source_required: false,
         delete_source_allowed,
         merge_commit_message: request.merge_commit_message,
         squash_commit_message: request.squash_commit_message,
@@ -2410,12 +2405,6 @@ pub async fn merge(
         return Err(ApiError::new(
             "blocked",
             "所选 Squash 选项与 GitLab 项目策略不一致",
-        ));
-    }
-    if detail.delete_source_required && !delete_source {
-        return Err(ApiError::new(
-            "blocked",
-            "GitLab 项目要求删除源分支，请确认该选项",
         ));
     }
     if delete_source && detail.delete_source_allowed != Some(true) {

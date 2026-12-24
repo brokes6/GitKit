@@ -412,6 +412,19 @@
 .gk-ai-project > svg { color: var(--gks-muted); }
 .gk-ai-project input { width: 16px; height: 16px; accent-color: var(--gks-accent); cursor: pointer; }
 .gk-ai-settings .gk-settings-description { overflow-wrap: anywhere; }
+.gk-ai-log-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.gk-ai-log-header label { display: flex; gap: 6px; align-items: center; cursor: pointer; color: var(--gks-secondary); font-size: 12px; }
+.gk-ai-log-header input { accent-color: var(--gks-accent); cursor: pointer; }
+.gk-ai-log-entries { margin: 0; padding: 0; max-height: min(54vh, 480px); overflow-y: auto; overscroll-behavior: contain; }
+.gk-ai-log-entries:focus-visible { outline: 2px solid var(--gks-accent-fg); outline-offset: 2px; }
+.gk-ai-log-entries .gk-setting-row { padding: 10px 14px; gap: 12px; }
+.gk-ai-log-entries .gk-setting-row:hover { background: var(--gks-row-hover); }
+.gk-ai-log-entries code { overflow-wrap: anywhere; }
+.gk-ai-log-entries .gk-setting-copy p { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gk-ai-log-entries time { flex-shrink: 0; font-size: 12px; color: var(--gks-muted); font-variant-numeric: tabular-nums; }
 @container (max-width: 430px) {
   .gk-ai-settings .gk-setting-row:not(.gk-ai-project) .gk-setting-copy { flex-basis: 100%; }
+  .gk-ai-log-entries .gk-setting-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; }
+  .gk-ai-log-entries time { grid-row: 2; }
+  .gk-ai-log-entries .gk-settings-status-badge { grid-column: 2; grid-row: 1 / 3; }
 }

@@ -10,7 +10,8 @@ use crate::daily_check::Credentials;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, VecDeque},
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -74,10 +75,57 @@ impl Config {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Saved {
     config: Config,
     token: String,
+    // Older installations stored only the selected id/path pairs.
+    #[serde(default)]
+    excluded_paths: Option<BTreeSet<String>>,
+}
+
+impl Saved {
+    fn sync_projects(&mut self, projects: &[Project]) -> bool {
+        // Wait for the sidebar to be populated before converting legacy grants.
+        if self.excluded_paths.is_none() && projects.is_empty() {
+            return false;
+        }
+        let migrating = self.excluded_paths.is_none();
+        let excluded = self.excluded_paths.get_or_insert_with(BTreeSet::new);
+        for p in projects {
+            if migrating && !self.token.is_empty() && !self.config.grants(p) {
+                excluded.insert(p.path.clone());
+            }
+            if let Some(old) = self.config.repositories.get(&p.id) {
+                // A reused sidebar id is not a new project. Require a fresh choice.
+                if old != &p.path {
+                    excluded.insert(old.clone());
+                    excluded.insert(p.path.clone());
+                }
+            }
+        }
+        let grants = projects
+            .iter()
+            .filter(|p| !excluded.contains(&p.path))
+            .map(|p| (p.id.clone(), p.path.clone()))
+            .collect();
+        let changed = migrating || self.config.repositories != grants;
+        self.config.repositories = grants;
+        changed
+    }
+
+    fn set_selection(&mut self, projects: &[Project], config: Config) {
+        // Preserve exclusions for projects temporarily removed from the sidebar.
+        let excluded = self.excluded_paths.get_or_insert_with(BTreeSet::new);
+        for p in projects {
+            if config.grants(p) {
+                excluded.remove(&p.path);
+            } else {
+                excluded.insert(p.path.clone());
+            }
+        }
+        self.config = config;
+    }
 }
 
 fn new_token() -> Result<String, String> {
@@ -86,23 +134,60 @@ fn new_token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn save(path: &Path, config: &Config, token: &str) -> Result<(), String> {
+fn save(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let dir = path.parent().ok_or("Invalid MCP settings path")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // NamedTempFile uses mode 0600 on Unix. Replace atomically, including on rotation.
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut file, &json!({"config":config,"token":token}))
-        .map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    file.write_all(&bytes).map_err(|e| e.to_string())?;
     file.persist(path).map_err(|e| e.error.to_string())?;
     Ok(())
 }
 
-#[derive(Clone, Serialize)]
+const ACTIVITY_LIMIT: usize = 100;
+
+#[derive(Clone, Serialize, Deserialize)]
 struct Activity {
     name: String,
     project: String,
     time: i64,
     ok: bool,
+}
+
+#[derive(Clone, Default, Serialize)]
+pub struct ActivityLog {
+    entries: VecDeque<Activity>,
+    error: bool,
+}
+
+impl ActivityLog {
+    fn load(path: &Path) -> Self {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                if let Ok(mut entries) = serde_json::from_slice::<VecDeque<Activity>>(&bytes) {
+                    entries.truncate(ACTIVITY_LIMIT);
+                    return Self {
+                        entries,
+                        error: false,
+                    };
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(_) => {}
+        }
+        Self {
+            error: true,
+            ..Self::default()
+        }
+    }
+
+    fn record(&mut self, path: &Path, activity: Activity) {
+        self.entries.push_front(activity);
+        self.entries.truncate(ACTIVITY_LIMIT);
+        // A logging error must never change the outcome of a Git operation.
+        self.error = save(path, &self.entries).is_err();
+    }
 }
 
 #[derive(Serialize)]
@@ -111,7 +196,6 @@ pub struct Status {
     config: Config,
     running: bool,
     error: Option<String>,
-    last_call: Option<Activity>,
     tool_count: usize,
 }
 
@@ -121,7 +205,6 @@ struct Inner {
     listener: Option<JoinHandle<()>>,
     generation: u64,
     error: Option<String>,
-    last_call: Option<Activity>,
 }
 
 impl Inner {
@@ -136,7 +219,6 @@ impl Inner {
             config: self.saved.config.clone(),
             running: self.running(),
             error: self.error.clone(),
-            last_call: self.last_call.clone(),
             tool_count: tools::available(self.saved.config.access).count(),
         }
     }
@@ -158,6 +240,7 @@ impl Drop for Inner {
 pub struct Service {
     file: PathBuf,
     inner: Mutex<Inner>,
+    activity: Mutex<ActivityLog>,
     writer: Semaphore,
 }
 
@@ -178,6 +261,7 @@ impl Service {
             Err(e) => (Saved::default(), Some(e.to_string())),
         };
         Arc::new(Self {
+            activity: Mutex::new(ActivityLog::load(&file.with_extension("activity.json"))),
             file,
             inner: Mutex::new(Inner {
                 saved,
@@ -185,7 +269,6 @@ impl Service {
                 workspace: Arc::default(),
                 listener: None,
                 generation: 0,
-                last_call: None,
             }),
             writer: Semaphore::new(1),
         })
@@ -193,6 +276,10 @@ impl Service {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn activity(&self) -> MutexGuard<'_, ActivityLog> {
+        self.activity.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     // Called from the native runtime only. A rejected port change leaves the old
@@ -240,11 +327,15 @@ impl Service {
         persist: bool,
         listener: Option<TcpListener>,
     ) -> Result<(), String> {
-        if inner.saved.token.is_empty() {
-            inner.saved.token = new_token()?;
+        let mut saved = inner.saved.clone();
+        if saved.token.is_empty() {
+            saved.token = new_token()?;
         }
         if persist {
-            save(&self.file, &config, &inner.saved.token)?;
+            saved.set_selection(&inner.workspace.projects, config);
+            save(&self.file, &saved)?;
+        } else {
+            saved.config = config;
         }
         if let Some(listener) = listener {
             inner.stop();
@@ -255,7 +346,7 @@ impl Service {
             )));
         }
         inner.generation += 1;
-        inner.saved.config = config;
+        inner.saved = saved;
         inner.error = None;
         Ok(())
     }
@@ -263,21 +354,19 @@ impl Service {
     fn sync(self: &Arc<Self>, workspace: Workspace, app: Option<tauri::AppHandle>) -> Status {
         let mut inner = self.lock();
         inner.generation += 1;
+        let changed = inner.saved.sync_projects(&workspace.projects);
         inner.workspace = Arc::new(workspace);
-        let mut config = inner.saved.config.clone();
-        let previous = config.repositories.len();
-        config.repositories.retain(|id, path| {
-            inner
-                .workspace
-                .projects
-                .iter()
-                .any(|p| p.id == *id && p.path == *path)
-        });
-        let pruned = config.repositories.len() != previous;
-        if pruned || (config.enabled && !inner.running()) {
-            // Removing a repository must take effect even if the disk is full.
-            inner.saved.config = config.clone();
-            if let Err(e) = self.apply(&mut inner, config, app, pruned) {
+        // Revocations take effect even on a full disk. A fresh installation
+        // doesn't need a token or settings file until the user configures MCP.
+        if changed && !inner.saved.token.is_empty() {
+            if let Err(e) = save(&self.file, &inner.saved) {
+                inner.error = Some(e);
+                return inner.status();
+            }
+        }
+        if inner.saved.config.enabled && inner.saved.excluded_paths.is_some() && !inner.running() {
+            let config = inner.saved.config.clone();
+            if let Err(e) = self.apply(&mut inner, config, app, false) {
                 inner.error = Some(e);
             }
         }
@@ -286,9 +375,10 @@ impl Service {
 
     fn rotate(&self) -> Result<(), String> {
         let mut inner = self.lock();
-        let token = new_token()?;
-        save(&self.file, &inner.saved.config, &token)?;
-        inner.saved.token = token;
+        let mut saved = inner.saved.clone();
+        saved.token = new_token()?;
+        save(&self.file, &saved)?;
+        inner.saved = saved;
         inner.generation += 1;
         Ok(())
     }
@@ -300,15 +390,52 @@ impl Service {
         name: &str,
         args: &Value,
     ) -> Result<Value, String> {
-        let (workspace, project, tool) = {
+        // Only persist names from the built-in registry and the local sidebar.
+        // Even rejected calls may contain secrets in the supplied name or args.
+        let tool = tools::available(Access::Full).find(|t| t.name == name);
+        let project = self
+            .lock()
+            .workspace
+            .projects
+            .iter()
+            .find(|p| args["repo"] == p.id)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let result = match tool {
+            Some(tool) => self.execute(generation, app, tool, args).await,
+            None => Err("Unknown or disabled tool".into()),
+        };
+        let activity = Activity {
+            name: tool.map_or("unknown", |t| t.name).into(),
+            project,
+            time: chrono::Utc::now().timestamp_millis(),
+            ok: result.is_ok(),
+        };
+        self.activity()
+            .record(&self.file.with_extension("activity.json"), activity);
+        if let Some(app) = app {
+            let _ = app.emit("mcp-activity", ());
+        }
+        result
+    }
+
+    async fn execute(
+        &self,
+        generation: u64,
+        app: Option<&tauri::AppHandle>,
+        tool: &'static tools::Tool,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let name = tool.name;
+        let (workspace, project) = {
             let inner = self.lock();
             if !inner.running() || generation != inner.generation {
                 return Err("Access changed. Reconnect.".into());
             }
             let config = &inner.saved.config;
-            let tool = tools::available(config.access)
-                .find(|t| t.name == name)
-                .ok_or("Unknown or disabled tool")?;
+            if tool.access > config.access {
+                return Err("Unknown or disabled tool".into());
+            }
             tool.validate(args)?;
             let mut allowed = inner.workspace.projects.iter().filter(|p| config.grants(p));
             if name == "list_repositories" {
@@ -317,7 +444,7 @@ impl Service {
             let project = allowed
                 .find(|p| args["repo"] == p.id)
                 .ok_or("Repository not authorized. Use list_repositories.")?;
-            (inner.workspace.clone(), project.clone(), tool)
+            (inner.workspace.clone(), project.clone())
         };
         let write = tool.access != Access::Read;
         let _permit = if write {
@@ -344,27 +471,17 @@ impl Service {
         if !write && self.lock().generation != generation {
             return Err("Access changed during the read. Reconnect.".into());
         }
-        let activity = Activity {
-            name: name.into(),
-            project: project.name,
-            time: chrono::Utc::now().timestamp_millis(),
-            ok: result.is_ok(),
-        };
-        {
+        if name == "git_init" && result.is_ok() {
             let mut inner = self.lock();
-            inner.last_call = Some(activity.clone());
-            if name == "git_init" && result.is_ok() {
-                if let Some(current) = Arc::make_mut(&mut inner.workspace)
-                    .projects
-                    .iter_mut()
-                    .find(|p| p.id == project.id && p.path == project.path)
-                {
-                    current.initialized = Some(true);
-                }
+            if let Some(current) = Arc::make_mut(&mut inner.workspace)
+                .projects
+                .iter_mut()
+                .find(|p| p.id == project.id && p.path == project.path)
+            {
+                current.initialized = Some(true);
             }
         }
         if let Some(app) = app {
-            let _ = app.emit("mcp-activity", &activity);
             if write {
                 // A failed merge or pull can still have changed the worktree.
                 let _ = app.emit(
@@ -399,6 +516,11 @@ pub async fn mcp_sync(
 #[tauri::command]
 pub fn mcp_status(state: State<'_>) -> Status {
     state.lock().status()
+}
+
+#[tauri::command]
+pub fn mcp_activity(state: State<'_>) -> ActivityLog {
+    state.activity().clone()
 }
 
 #[tauri::command]

@@ -1248,6 +1248,33 @@ fn merge_preflight_rejects_changed_base_start_or_version_even_when_source_sha_is
 }
 
 #[test]
+fn merge_explicitly_keeps_the_branch_even_if_gitlab_prefers_deletion() {
+    let mut request = mr(1, 7, &[], &[]);
+    request["force_remove_source_branch"] = json!(true);
+    request["should_remove_source_branch"] = json!(true);
+    let mut steps = merge_preflight(request.clone());
+    steps[1].value["remove_source_branch_after_merge"] = json!(true);
+    steps.push(step("PUT", "/merge_requests/1/merge", request));
+    let (config, requests, server) = mock(steps);
+    run(merge(&config, 9, 1, SHA, "main", 5, &reviewed_refs(), false, false, None, None)).unwrap();
+    server.join().unwrap();
+    let request = requests.lock().unwrap().last().unwrap().clone();
+    let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["should_remove_source_branch"], false);
+}
+
+#[test]
+fn merge_still_checks_branch_permissions_before_requesting_deletion() {
+    let mut steps = merge_preflight(mr(1, 7, &[], &[]));
+    steps.last_mut().unwrap().value["protected"] = json!(true);
+    let (config, requests, server) = mock(steps);
+    let failure = run(merge(&config, 9, 1, SHA, "main", 5, &reviewed_refs(), false, true, None, None)).unwrap_err();
+    server.join().unwrap();
+    assert_eq!(failure.kind, "blocked");
+    assert!(requests.lock().unwrap().iter().all(|request| request.starts_with("GET ")));
+}
+
+#[test]
 fn merge_sends_reviewed_sha_and_treats_opened_success_as_pending() {
     let mut steps = merge_preflight(mr(1, 7, &[], &[]));
     steps.push(step("PUT", "/merge_requests/1/merge", mr(1, 7, &[], &[])));

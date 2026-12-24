@@ -12,7 +12,7 @@ const detail = {summary:{id:501,projectId:10,iid:1,sha:'source',targetBranch:'ma
   diffRefs:refs,diffVersions:[version],blockingDiscussionsResolved:true};
 const created = {id:'discussion-1',individualNote:false,notes:[{id:1,body:'Review this line',
   position:{...position,...refs,positionType:'text'}}]};
-const snapshot = {revision:1,epoch:1,total:2,selectedDetail:null};
+const snapshot = {instanceUrl:'https://gitlab.example',revision:1,epoch:1,total:2,selectedDetail:null};
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -25,7 +25,7 @@ const source = ts.transpileModule(readFileSync(new URL('../src/useMergeRequests.
 function harness(handler = () => undefined) {
   const slots = [], effectDeps = [], cleanups = [], effects = [], calls = [];
   let cursor = 0, accountEpoch = 1, listener;
-  let props = {url:'https://gitlab.example',credentialRevision:1};
+  let props = {urls:['https://gitlab.example'],credentialRevision:1};
   const react = {
     useState(initial) {
       const index = cursor++;
@@ -53,6 +53,7 @@ function harness(handler = () => undefined) {
     calls.push({command,args});
     const handled = handler(command,args);
     if (handled !== undefined) return handled;
+    if (command === 'mr_set_instances') return 1;
     if (command === 'glab_account_identity') return accountEpoch;
     if (command === 'mr_configure') return {...snapshot,epoch:accountEpoch};
     if (command === 'mr_snapshot' || command === 'mr_refresh') return {...snapshot,epoch:accountEpoch};
@@ -88,7 +89,7 @@ function harness(handler = () => undefined) {
     async ready() {
       render();
       let hook = await settle();
-      await hook.select(detail.summary.id);
+      await hook.select(detail.summary.id,accountEpoch);
       hook = render();
       hook.onTabChange('changes');
       return settle();
@@ -168,7 +169,7 @@ test('account or MR switches during a comment return uncertainty without applyin
     const hook = await testHook.ready();
     const pending = hook.createDiffComment(position,'Review this line');
     if (switchAccount) await testHook.switchAccount();
-    else await hook.select(502); // Resolve before the next render to cover React batching.
+    else await hook.select(502,1); // Resolve before the next render to cover React batching.
     write.resolve({state:'created',message:'Created',discussion:created});
     assert.equal((await pending).state,'uncertain');
     assert.equal((await testHook.settle()).discussions.length,0);
@@ -272,7 +273,8 @@ test('reopening a reviewed patch reuses it only for the same account, MR, versio
   let hook = await h.ready();
   const reopen = async (id, reads) => {
     hook.backList();
-    await h.render().select(id);
+    const inbox = h.render();
+    await inbox.select(id,inbox.accounts[0].snapshot.epoch);
     h.render().onTabChange('changes');
     hook = await h.settle();
     assert.equal(hook.diffVersion, current);

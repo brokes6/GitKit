@@ -116,6 +116,154 @@ impl Fixture {
 }
 
 #[test]
+fn projects_default_to_included_and_exclusions_survive_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mcp.json");
+    let service = Service::load(file.clone());
+    let initial = service.sync(workspace("/local"), None);
+    assert!(!initial.running && !initial.config.enabled);
+    assert!(initial.config.access == Access::Read);
+    assert_eq!(initial.config.repositories.len(), 2);
+    assert!(!file.exists());
+
+    let mut chosen = initial.config;
+    chosen.repositories.remove("two");
+    service
+        .apply(&mut service.lock(), chosen, None, true)
+        .unwrap();
+    service.sync(Workspace::default(), None);
+    let service = Service::load(file);
+    let mut ws = workspace("/local");
+    ws.projects[1].id = "reopened".into();
+    let mut added = ws.projects[0].clone();
+    added.id = "new".into();
+    added.path = "/new".into();
+    ws.projects.push(added);
+    let mut config = service.sync(ws.clone(), None).config;
+    assert!(config.grants(&ws.projects[0]));
+    assert!(!config.grants(&ws.projects[1]));
+    assert!(config.grants(&ws.projects[2]));
+    config
+        .repositories
+        .insert("reopened".into(), "/not-authorized".into());
+    service
+        .apply(&mut service.lock(), config, None, true)
+        .unwrap();
+    let restored = Service::load(service.file.clone());
+    assert_eq!(restored.sync(ws, None).config.repositories.len(), 3);
+}
+
+#[test]
+fn legacy_grants_preserve_unchecked_projects_then_include_new_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mcp.json");
+    let token = new_token().unwrap();
+    save(
+        &file,
+        &json!({
+            "config":{"port":38765,"enabled":false,"access":"full","repositories":{"one":"/local"}},
+            "token":token
+        }),
+    )
+    .unwrap();
+    let service = Service::load(file.clone());
+    service.sync(Workspace::default(), None);
+    let ws = workspace("/local");
+    let migrated = service.sync(ws.clone(), None).config;
+    assert!(migrated.access == Access::Full && !migrated.enabled);
+    assert!(migrated.grants(&ws.projects[0]));
+    assert!(!migrated.grants(&ws.projects[1]));
+    let service = Service::load(file);
+    assert_eq!(service.lock().saved.token, token);
+    let mut next = ws;
+    let mut added = next.projects[0].clone();
+    added.id = "three".into();
+    added.path = "/new".into();
+    next.projects.push(added);
+    let config = service.sync(next.clone(), None).config;
+    assert!(!config.grants(&next.projects[1]));
+    assert!(config.grants(&next.projects[2]));
+}
+
+#[test]
+fn tool_log_is_local_bounded_and_keeps_failures_without_inputs() {
+    tauri::async_runtime::block_on(async {
+        let f = Fixture::new();
+        assert!(f.service.activity().entries.is_empty());
+        f.rpc("tools/list", json!({})).await;
+        assert!(f.service.activity().entries.is_empty());
+        f.call("git_status", json!({}), false).await;
+        for _ in 0..97 {
+            f.call("list_repositories", json!({}), false).await;
+        }
+        f.call("git_status", json!({"repo":"two"}), true).await;
+        f.call("not-a-tool-secret", json!({"repo":"untrusted-id"}), true)
+            .await;
+        f.call("git_commit", json!({"message":"private-message"}), true)
+            .await;
+        let restored = Service::load(f.service.file.clone());
+        let log = restored.activity();
+        assert!(!log.error);
+        assert_eq!(log.entries.len(), 100);
+        assert_eq!(log.entries[0].name, "git_commit");
+        assert_eq!(log.entries[0].project, "Local");
+        assert!(!log.entries[0].ok && log.entries[0].time > 0);
+        assert_eq!(log.entries[1].name, "unknown");
+        assert!(log.entries[1].project.is_empty());
+        assert_eq!(log.entries[2].project, "Private");
+        assert!(!log.entries[2].ok);
+        assert!(log
+            .entries
+            .iter()
+            .skip(3)
+            .all(|a| a.ok && a.name == "list_repositories"));
+        let path = f.service.file.with_extension("activity.json");
+        let raw = std::fs::read_to_string(&path).unwrap();
+        for secret in [
+            &f.token[..],
+            &f.repo,
+            "private-message",
+            "not-a-tool-secret",
+            "untrusted-id",
+        ] {
+            assert!(!raw.contains(secret));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    });
+}
+
+#[test]
+fn activity_storage_errors_do_not_fail_tools_or_settings() {
+    tauri::async_runtime::block_on(async {
+        let f = Fixture::new();
+        let path = f.service.file.with_extension("activity.json");
+        std::fs::create_dir(&path).unwrap();
+        f.call("list_repositories", json!({}), false).await;
+        assert!(f.service.activity().error);
+        let restored = Service::load(f.service.file.clone());
+        assert!(restored.activity().error);
+        assert_eq!(restored.lock().saved.token, f.token);
+        std::fs::remove_dir(path).unwrap();
+        f.call("list_repositories", json!({}), false).await;
+        assert!(!f.service.activity().error);
+        assert_eq!(
+            Service::load(f.service.file.clone())
+                .activity()
+                .entries
+                .len(),
+            2
+        );
+    });
+}
+
+#[test]
 fn transport_auth_lifecycle_and_permissions() {
     tauri::async_runtime::block_on(async {
         let f = Fixture::new();

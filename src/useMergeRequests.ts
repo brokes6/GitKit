@@ -3,7 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "./git";
 import { mrErrorMessage, mrVersionChanged, reviewVersion, sameMrRefs } from "./mergeRequestHelpers";
-import type { MrActionResult, MrCommitMessages, MrDetail, MrDiffCommentPosition, MrDiffCommentResult, MrDiffVersion, MrDiscussion, MrDownloadedDiff, MrMergeOptions, MrMergeResult, MrParticipantCandidates, MrParticipantKind, MrParticipantsResult, MrSnapshot } from "./mergeRequestTypes";
+import type { GitlabInboxAccount, MrActionResult, MrCommitMessages, MrDetail, MrDiffCommentPosition, MrDiffCommentResult, MrDiffVersion, MrDiscussion, MrDownloadedDiff, MrMergeOptions, MrMergeResult, MrParticipantCandidates, MrParticipantKind, MrParticipantsResult, MrSnapshot } from "./mergeRequestTypes";
 import { tx } from "./i18n";
 
 interface Store {
@@ -16,13 +16,102 @@ const empty = (key: string): Store => ({ key, snapshot: null, selectedId: null, 
   loading: false, error: null, syncError: null, diffVersion: null, diffLoading: false, diffError: null,
   discussions: [], discussionsLoaded: false, discussionsLoading: false, discussionsError: null });
 
-/** The account inbox survives local repository switches; Rust owns every timer. */
-export function useMergeRequests({ url, credentialRevision, language }: {
-  url: string; credentialRevision: number; language?: string;
+/** Independent connection handshakes let public instances load while a VPN is offline. */
+function useInboxAccounts(urls: string[], key: string, onChange: (previous: GitlabInboxAccount, next: GitlabInboxAccount) => void) {
+  const initial = (): GitlabInboxAccount[] => urls.map(url => ({url, snapshot: null, error: null}));
+  const [state, setState] = useState(() => ({key, accounts: initial()}));
+  const accounts = state.key === key ? state.accounts : initial();
+  const live = useRef(new Map<string, GitlabInboxAccount>());
+  const sync = useRef<((url: string, force: boolean) => Promise<MrSnapshot | null>) | null>(null);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const rows = new Map(initial().map(account => [account.url, account]));
+    live.current = rows;
+    setState({key, accounts: [...rows.values()]});
+    const update = (url: string, snapshot: MrSnapshot | null, error: string | null) => {
+      const previous = rows.get(url);
+      if (disposed || !previous) return;
+      if (previous.snapshot && snapshot && previous.snapshot.epoch === snapshot.epoch
+        && previous.snapshot.revision > snapshot.revision) return;
+      const next = {url, snapshot, error};
+      rows.set(url, next);
+      setState({key, accounts: [...rows.values()]});
+      onChange(previous, next);
+    };
+    const fail = (url: string, cause: unknown) => update(url, rows.get(url)?.snapshot ?? null, mrErrorMessage(cause));
+    const start = async () => {
+      const session = await invoke<number>("mr_set_instances", {urls});
+      if (disposed || !urls.length) return;
+      unlisten = await listen<MrSnapshot>("merge-request-state", ({payload}) => {
+        const url = payload.instanceUrl;
+        if (!url || rows.get(url)?.snapshot?.epoch !== payload.epoch) return;
+        update(url, payload, null);
+      });
+      if (disposed) { unlisten(); return; }
+      const connecting = new Map<string, Promise<MrSnapshot>>();
+      const connect = async (url: string) => {
+        const userId = await invoke<number>("glab_account_identity", {instanceUrl:url});
+        if (disposed) throw new Error(tx("账号已切换，请重新检查合并结果"));
+        const snapshot = await invoke<MrSnapshot>("mr_configure", {
+          session, config: {accountKey:"gitlab", url, userId, reconnect:true},
+        });
+        if (snapshot.instanceUrl !== url) throw new Error(tx("GitLab 账号已切换，请重新打开合并请求"));
+        update(url, snapshot, null);
+        return snapshot;
+      };
+      sync.current = async (url, force) => {
+        if (disposed || !rows.has(url)) return null;
+        const handshake = connecting.get(url) ?? connect(url).finally(() => connecting.delete(url));
+        connecting.set(url, handshake);
+        let epoch: number | undefined;
+        try {
+          epoch = (await handshake).epoch;
+          if (disposed || rows.get(url)?.snapshot?.epoch !== epoch) return null;
+          // Recover events that arrived before the configure response.
+          const snapshot = force
+            ? await invoke<MrSnapshot>("mr_refresh", {epoch, force:true})
+            : await invoke<MrSnapshot>("mr_snapshot", {epoch});
+          const current = rows.get(url)?.snapshot;
+          if (disposed || current?.epoch !== epoch || snapshot.epoch !== epoch) return null;
+          update(url, snapshot, null);
+          return rows.get(url)?.snapshot ?? null;
+        } catch (cause) {
+          if (!disposed && (epoch === undefined || rows.get(url)?.snapshot?.epoch === epoch)) fail(url, cause);
+          throw cause;
+        }
+      };
+      reconnect();
+    };
+    const reconnect = () => {
+      for (const url of urls) void sync.current?.(url, false).catch(() => {});
+    };
+    window.addEventListener("focus", reconnect);
+    window.addEventListener("online", reconnect);
+    void start().catch(cause => urls.forEach(url => fail(url, cause)));
+    return () => {
+      disposed = true;
+      sync.current = null;
+      window.removeEventListener("focus", reconnect);
+      window.removeEventListener("online", reconnect);
+      unlisten?.();
+    };
+  }, [key, onChange]);
+
+  const refreshAccount = async (url: string) => sync.current?.(url, true) ?? null;
+  const refreshAll = () => Promise.allSettled(urls.map(refreshAccount));
+  const byEpoch = (epoch: number) => [...live.current.values()].find(account => account.snapshot?.epoch === epoch);
+  return {accounts, byEpoch, refreshAccount, refreshAll};
+}
+
+/** Only one review is open, pinned to an account epoch as well as an MR id. */
+export function useMergeRequests({ urls, credentialRevision, language }: {
+  urls: string[]; credentialRevision: number; language?: string;
 }) {
-  const enabled = !!url.trim() && isTauri();
-  const instanceUrl = url.trim() || "https://gitlab.com";
-  const key = JSON.stringify(["gitlab", instanceUrl, credentialRevision, enabled]);
+  const enabled = urls.length > 0 && isTauri();
+  const key = JSON.stringify(["gitlab", urls, credentialRevision, enabled]);
   const keyRef = useRef(key); keyRef.current = key;
   const [stored, setStored] = useState<Store>(() => empty(key));
   const value = enabled && stored.key === key ? stored : empty(key);
@@ -39,155 +128,99 @@ export function useMergeRequests({ url, credentialRevision, language }: {
   const renderedSelection = selectionRequest.current;
   const diffCommentInFlight = useRef(false);
   const participantRequest = useRef(0), participantsInFlight = useRef(false);
-  const configureNative = useCallback(async (expectedKey: string, reconnect = false) => {
-    const userId = enabled ? await invoke<number>("glab_account_identity", { instanceUrl }) : null;
-    if (keyRef.current !== expectedKey) return null;
-    return invoke<MrSnapshot>("mr_configure", { config: userId === null ? null : {
-      accountKey: "gitlab", url: instanceUrl, userId, reconnect,
-    } });
-  }, [enabled, instanceUrl]);
-
-  const applySnapshot = useCallback((snapshot: MrSnapshot, expectedKey: string) => {
-    if (keyRef.current !== expectedKey || epochRef.current !== snapshot.epoch) return;
-    if (snapshot.error?.kind === "unauthorized") lastDiff.current = null;
-    setStored((previous) => {
-      if (previous.key !== expectedKey || (previous.snapshot && snapshot.revision <= previous.snapshot.revision)) return previous;
-      if (snapshot.error?.kind === "unauthorized") return { ...empty(expectedKey), snapshot };
-      const latest = snapshot.selectedDetail?.summary.id === previous.selectedId ? snapshot.selectedDetail : previous.latest;
-      return { ...previous, snapshot, latest, syncError: snapshot.error || snapshot.stale ? previous.syncError : null };
-    });
-  }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
+  const invalidateSelection = useCallback(() => {
     epochRef.current = null;
-    lastDiff.current = null;
     selectionRequest.current++;
     participantRequest.current++;
     detailRequest.current++; diffRequest.current++; discussionRequest.current++;
-    setStored(empty(key));
-    if (!isTauri()) return;
-    let checking = true;
-    const configure = async () => {
-      if (!enabled) {
-        // Deactivate the native service locally; disabled accounts have no subscriptions or reads.
-        await configureNative(key);
-        return;
-      }
-      unlisten = await listen<MrSnapshot>("merge-request-state", ({payload}) => {
-        if (!disposed) applySnapshot(payload, key);
-      });
-      if (disposed) { unlisten(); return; }
-      const snapshot = await configureNative(key, true);
-      if (!snapshot || disposed || keyRef.current !== key) return;
-      epochRef.current = snapshot.epoch;
-      setStored((previous) => previous.key === key ? {...previous,snapshot} : previous);
-      // Recover any completion event that arrived before the configure handshake.
-      const current = await invoke<MrSnapshot>("mr_snapshot");
-      if (!disposed) applySnapshot(current, key);
-    };
-    const reportFailure = (error: unknown) => {
-      if (!disposed) setStored((previous) => previous.key === key ? {...previous,syncError:mrErrorMessage(error)} : previous);
-    };
-    const onFocus = () => {
-      if (!enabled || checking) return;
-      checking = true;
-      void configureNative(key, true).then(snapshot => {
-        if (!snapshot || disposed || keyRef.current !== key) return;
-        if (snapshot.epoch === epochRef.current) {
-          applySnapshot(snapshot, key);
-        } else {
-          epochRef.current = snapshot.epoch;
-          lastDiff.current = null;
-          setStored({...empty(key), snapshot});
-        }
-      }).catch(reportFailure).finally(() => { checking = false; });
-    };
-    window.addEventListener("focus", onFocus);
-    void configure().catch(async error => {
-      if (!disposed && keyRef.current === key) {
-        reportFailure(error);
-        // A newly selected instance must not leave the previous inbox polling.
-        await invoke("mr_configure", { config: null }).catch(reportFailure);
-      }
-    }).finally(() => { checking = false; });
-    return () => { disposed = true; window.removeEventListener("focus", onFocus); unlisten?.(); };
-  }, [key, enabled, configureNative, applySnapshot]);
-
+  }, []);
   useEffect(() => {
-    if (!enabled || epochRef.current === null) return;
-    const report = () => { void invoke("mr_visibility", {visibility:{listOpen,detailId:value.selectedId,online:navigator.onLine,language}})
-      .catch((error) => setStored((previous) => previous.key === key ? {...previous,syncError:mrErrorMessage(error)} : previous)); };
+    invalidateSelection();
+    lastDiff.current = null;
+    setStored(empty(key));
+  }, [key, invalidateSelection]);
+
+  const onAccountChange = useCallback((before: GitlabInboxAccount, next: GitlabInboxAccount) => {
+    const { snapshot, error } = next;
+    if (keyRef.current !== key || !before.snapshot || before.snapshot.epoch !== epochRef.current) return;
+    if (!snapshot || snapshot.epoch !== before.snapshot.epoch || snapshot.error?.kind === "unauthorized") {
+      invalidateSelection();
+      lastDiff.current = null;
+      setStored(empty(key));
+      return;
+    }
+    setStored(previous => {
+      if (previous.key !== key || previous.snapshot?.epoch !== snapshot.epoch) return previous;
+      const latest = snapshot.selectedDetail?.summary.id === previous.selectedId ? snapshot.selectedDetail : previous.latest;
+      return { ...previous, snapshot, latest, syncError:error };
+    });
+  }, [key, invalidateSelection]);
+  const { accounts, byEpoch, refreshAccount, refreshAll } = useInboxAccounts(urls, key, onAccountChange);
+  const epochs = accounts.map(a => a.snapshot?.epoch ?? "").join(",");
+  useEffect(() => {
+    if (!enabled) return;
+    const report = () => {
+      for (const {snapshot} of accounts) {
+        if (!snapshot) continue;
+        const detailId = snapshot.epoch === value.snapshot?.epoch ? value.selectedId : null;
+        void invoke("mr_visibility", {epoch:snapshot.epoch, visibility:{listOpen,detailId,online:navigator.onLine,language}})
+          .catch(error => {
+            if (keyRef.current === key && epochRef.current === snapshot.epoch)
+              setStored(previous => previous.snapshot?.epoch === snapshot.epoch ? {...previous,syncError:mrErrorMessage(error)} : previous);
+          });
+      }
+    };
     report();
     window.addEventListener("online", report); window.addEventListener("offline", report);
     return () => { window.removeEventListener("online",report); window.removeEventListener("offline",report); };
-  }, [key, enabled, listOpen, value.selectedId, value.snapshot?.epoch, language]);
+  }, [key, enabled, epochs, listOpen, value.selectedId, value.snapshot?.epoch, language]);
 
   const context = () => {
     const current = storeRef.current;
-    if (!enabled || current.key !== keyRef.current || !current.snapshot || epochRef.current !== current.snapshot.epoch)
+    if (!enabled || key !== keyRef.current || current.key !== key || !current.snapshot || epochRef.current !== current.snapshot.epoch
+      || value.snapshot?.epoch !== current.snapshot.epoch || value.selectedId !== current.selectedId)
       throw new Error(tx("请先连接 GitLab 账号并等待同步完成"));
     return {key:current.key,epoch:current.snapshot.epoch};
   };
   const refresh = async () => {
-    const requestKey = key;
+    const expected = context();
     const request = detailRequest.current;
-    let refreshingDetail = false;
+    const mrId = value.selectedId;
+    const url = value.snapshot?.instanceUrl;
+    if (!url || mrId === null) return;
+    const snapshot = await refreshAccount(url);
+    if (snapshot?.epoch !== expected.epoch || request !== detailRequest.current || keyRef.current !== key || epochRef.current !== expected.epoch) return;
     try {
-      if (enabled) {
-        const configured = await configureNative(requestKey, true);
-        if (!configured || keyRef.current !== requestKey) return;
-        if (configured.epoch !== epochRef.current) {
-          epochRef.current = configured.epoch;
-          lastDiff.current = null;
-          const next = { ...empty(requestKey), snapshot: configured };
-          storeRef.current = next;
-          setStored(next);
-        }
+      const latest = await invoke<MrDetail>("mr_detail",{mrId,epoch:expected.epoch,force:true});
+      if (request === detailRequest.current && keyRef.current === key && epochRef.current === expected.epoch) {
+        setStored(previous => request === detailRequest.current && previous.key === key && previous.selectedId === mrId ?
+          {...previous,latest,detail:previous.detail ?? latest,loading:false,error:null} : previous);
+        void loadDiscussions(true);
       }
-      const expected = context();
-      const snapshot = await invoke<MrSnapshot>("mr_refresh", {force:true});
-      if (request !== detailRequest.current || keyRef.current !== expected.key || epochRef.current !== expected.epoch) return;
-      applySnapshot(snapshot,expected.key);
-      const mrId = storeRef.current.selectedId;
-      if (mrId !== null) {
-        refreshingDetail = true;
-        const latest = await invoke<MrDetail>("mr_detail",{mrId,epoch:expected.epoch,force:true});
-        if (request === detailRequest.current && keyRef.current === expected.key && epochRef.current === expected.epoch) {
-          setStored((previous) => request === detailRequest.current && previous.key === expected.key && previous.selectedId === mrId ?
-            {...previous,latest,detail:previous.detail ?? latest,loading:false,error:null} : previous);
-          void loadDiscussions(true);
-        }
-      }
-      return snapshot;
     } catch(error) {
-      if (request !== detailRequest.current || keyRef.current !== requestKey) return;
-      if (keyRef.current === requestKey) setStored((previous) => previous.key === requestKey ?
-        {...previous,...(refreshingDetail ? {error:mrErrorMessage(error)} : {syncError:mrErrorMessage(error)})} : previous);
+      if (request !== detailRequest.current || keyRef.current !== key) return;
+      setStored(previous => previous.key === key ? {...previous,error:mrErrorMessage(error)} : previous);
       throw error;
     }
   };
 
-  const select = async (mrId: number) => {
-    if (storeRef.current.selectedId === mrId && storeRef.current.detail) {
-      setListState({key,open:false});
-      return;
-    }
-    const request = ++detailRequest.current;
-    selectionRequest.current++;
-    participantRequest.current++;
-    diffRequest.current++; discussionRequest.current++;
+  const select = async (mrId: number, epoch: number) => {
+    const account = byEpoch(epoch);
+    const snapshot = account?.snapshot;
+    if (!snapshot || key !== keyRef.current) return;
     setListState({key,open:false});
-    setStored((previous) => ({...empty(key),snapshot:previous.key === key ? previous.snapshot : null,selectedId:mrId,loading:true}));
+    if (epochRef.current === epoch && storeRef.current.selectedId === mrId && storeRef.current.detail) return;
+    invalidateSelection();
+    epochRef.current = epoch;
+    const request = detailRequest.current;
+    setStored({...empty(key), snapshot, selectedId:mrId, loading:true, syncError:account.error});
     try {
-      const expected = context();
-      const detail = await invoke<MrDetail>("mr_detail",{mrId,epoch:expected.epoch});
-      if (request !== detailRequest.current || keyRef.current !== expected.key || epochRef.current !== expected.epoch) return;
-      setStored((previous) => ({...previous,detail,latest:detail,loading:false,error:null}));
+      const detail = await invoke<MrDetail>("mr_detail",{mrId,epoch});
+      if (request !== detailRequest.current || keyRef.current !== key || epochRef.current !== epoch) return;
+      setStored(previous => ({...previous,detail,latest:detail,loading:false,error:null}));
     } catch (error) {
       if (request === detailRequest.current && keyRef.current === key)
-        setStored((previous) => ({...previous,loading:false,error:mrErrorMessage(error)}));
+        setStored(previous => ({...previous,loading:false,error:mrErrorMessage(error)}));
     }
   };
 
@@ -545,13 +578,11 @@ export function useMergeRequests({ url, credentialRevision, language }: {
     }
   };
   const backWorkspace = () => {
-    selectionRequest.current++;
-    participantRequest.current++;
-    detailRequest.current++; diffRequest.current++; discussionRequest.current++;
-    setStored((previous) => ({...empty(key),snapshot:previous.snapshot}));
+    invalidateSelection();
+    setStored(empty(key));
     setListState({key,open:false});
   };
-  return {...value,error:value.error || value.syncError,enabled,listOpen,anchorRef,select,refresh,onTabChange,reviewLatest,downloadDiff,createDiffComment,participantCandidates,updateParticipants,merge,close,approve,commitMessages,openExternal,backWorkspace,
+  return {...value,accounts,byEpoch,refreshAccount,refreshAll,error:value.error || value.syncError,enabled,listOpen,anchorRef,select,refresh,onTabChange,reviewLatest,downloadDiff,createDiffComment,participantCandidates,updateParticipants,merge,close,approve,commitMessages,openExternal,backWorkspace,
     openList:()=>setListState({key,open:true}),
     toggleList:()=>setListState({key,open:!listOpen}),closeList:()=>setListState({key,open:false}),
     backList:()=>{ backWorkspace(); setListState({key,open:true}); }};

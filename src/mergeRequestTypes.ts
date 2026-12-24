@@ -155,5 +155,9 @@ export interface MrSnapshot {
   persistenceError: string | null;
   selectedDetail: MrDetail | null;
 }
-export interface MrConfig { accountKey: string; url: string; token: string }
+export interface GitlabInboxAccount {
+  url: string;
+  snapshot: MrSnapshot | null;
+  error: string | null;
+}
 export interface MrVisibility { listOpen: boolean; detailId: number | null; online: boolean }

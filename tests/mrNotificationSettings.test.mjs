@@ -128,11 +128,13 @@ function noticeFixture() {
   const code = ts.transpileModule("function attach() {" + noticeEffects + "}", {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText;
-  const shown = [], acknowledged = [], cleanups = [];
+  const shown = [], acknowledged = [], cleanups = [], actions = [], selected = [];
   let receive;
-  const inboxRef = { current: { key: "inbox", snapshot: null } };
+  const inboxRef = { current: { key: "inbox", accounts: [],
+    select(id, epoch) { selected.push([id, epoch]); },
+    byEpoch(epoch) { return this.accounts.find(a => a.snapshot.epoch === epoch); } } };
   const mr = {};
-  Object.defineProperty(mr, "snapshot", { get: () => inboxRef.current.snapshot });
+  Object.defineProperty(mr, "accounts", { get: () => inboxRef.current.accounts });
   const effects = [];
   const context = {
     mr, inboxKey: "inbox", inboxEnabled: true, mrNotifications: true, mrNotificationsRef: { current: true }, inboxRef,
@@ -140,13 +142,14 @@ function noticeFixture() {
     useRef: initial => ({ current: initial }),
     useEffect: effect => { effects.push(effect); cleanups.push(effect()); },
     async listen(_event, handler) { receive = payload => handler({ payload }); return () => {}; },
-    toast: { info: title => shown.push(title), dismiss() {} },
+    toast: { info(title, options) { shown.push(title); actions.push(options); }, dismiss() {} },
+    setGithubSelected() {}, setDiffExpanded() {},
     async invoke(_command, args) { acknowledged.push([args.epoch, args.noticeId]); },
     tx: value => value,
   };
   runInNewContext(code + "\nattach();", context);
-  return { shown, acknowledged, context, receive, cleanup: cleanups[0],
-    sync: epoch => { inboxRef.current.snapshot = { epoch }; effects[1](); } };
+  return { shown, acknowledged, actions, selected, context, receive, cleanup: cleanups[0],
+    sync: (...epochs) => { inboxRef.current.accounts = epochs.map(epoch => ({ snapshot:{epoch, items:[{id:42}]} })); effects[1](); } };
 }
 
 test("a notice arriving before its inbox snapshot is only acknowledged after it is shown", () => {
@@ -176,4 +179,18 @@ test("a notice that has already fallen back is not shown again in the renderer",
   h.receive({ epoch: 6, noticeId: 9, expiresAt: 90, title: "Expired notice" });
   assert.deepEqual(h.shown, []);
   assert.deepEqual(h.acknowledged, []);
+});
+
+test("two hosts can deliver the same notice and MR numbers in either order", () => {
+  const h = noticeFixture();
+  for (const epoch of [5,6]) h.receive({epoch,noticeId:1,expiresAt:2500,mrId:42,count:1,title:String(epoch)});
+  h.sync(6);
+  h.sync(5,6);
+  assert.deepEqual(h.acknowledged, [[6,1],[5,1]]);
+  assert.notEqual(h.actions[0].id,h.actions[1].id);
+  h.actions.forEach(option => option.action.onClick());
+  assert.deepEqual(h.selected, [[42,6],[42,5]]);
+  h.sync(6);
+  h.actions[1].action.onClick();
+  assert.equal(h.selected.length,2);
 });

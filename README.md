@@ -52,7 +52,7 @@ GitKit is built with **Tauri v2, Rust, React, and TypeScript**. It uses the syst
 
 ### Connect an AI client over MCP
 
-1. Open **Settings → AI**, select projects, choose an access level and turn on **MCP server**. The server starts off, with read-only access and no projects selected.
+1. Open **Settings → AI**, choose an access level and turn on **MCP server**. The server starts off with read-only access. Current and newly added GitKit projects are selected by default. Uncheck a project to exclude it for all clients. Upgrades keep your existing project selections.
 2. Use **Copy configuration** for a trusted client that accepts `mcpServers`. For manual setup, choose **Streamable HTTP**, enter the displayed URL (default `http://127.0.0.1:38765/mcp`) and paste the value from **Copy token** into the Bearer Token field.
 3. Ask the client to call `list_repositories` and use a returned project `id` as `repo` in subsequent calls. A good first request is to check the current branch and uncommitted changes.
 
@@ -62,7 +62,9 @@ GitKit is built with **Tauri v2, Rust, React, and TypeScript**. It uses the syst
 | Read and write | Also create and switch branches, stage, commit, merge, cherry-pick, work with stashes and tags, pull, push, open PRs/MRs and post review comments. |
 | Full control | Also initialize projects, undo commits, delete branches or stashes, discard changes, force-push and approve, merge or close GitLab MRs. GitKit does not prompt again for each operation. |
 
-For commits, pass the `revision` from `git_stage` or `git_status` to `git_commit`. Before merging, call `git_merge_preview` and pass its `branch`, `head` and `sourceHead` with the original `source` to `git_merge`. Review changes again if the revision has changed. GitLab review tools are scoped to MRs in the active inbox instance matching the project's `origin`.
+For commits, pass the `revision` from `git_stage` or `git_status` to `git_commit`. Before merging, call `git_merge_preview` and pass its `branch`, `head` and `sourceHead` with the original `source` to `git_merge`. Review changes again if the revision has changed. GitLab review tools are scoped to MRs matching both the connected GitLab instance and project path of the repository’s `origin`.
+
+Open **Settings → AI → View log** to see the last 100 tool calls or filter for failures. The local log stores the time, tool name, project name and success or failure. It omits arguments, response bodies and tokens.
 
 The server listens on loopback only and runs while GitKit is open. All clients share the same permissions. The copied configuration contains a secret token, so keep it out of version control. Refresh the client's tool list after changing access. Resetting the token invalidates the previous one. Turning off the server stops new requests. Git operations already in progress may finish.
 
@@ -70,7 +72,7 @@ The server listens on loopback only and runs while GitKit is open. All clients s
 
 - On macOS, **⌘W** and the red close button hide the window. Scheduled checks and the MCP server keep running if enabled. Choose **Show GitKit** from the branch icon in the menu bar or click the Dock icon to restore your workspace. The menu also lets you open a project, check for project updates and access MCP or app settings. Press **⌘Q** or choose **Quit GitKit** to exit.
 - Link GitHub or GitHub Enterprise accounts through the GitHub CLI (`gh`). In Settings → GitHub integration, confirm the instance, sign in through your browser if prompted, then select an account. Each project can remember its own account.
-- Connect multiple GitLab instances with `glab` in Settings → GitLab integration, one per hostname. Git matches the repository's protocol, hostname, and port. SSH uses your local keys. When cloning, you can connect a new instance or select another server and review the destination URL. The inbox and notifications sync one selected instance at a time.
+- Connect multiple GitLab instances with `glab` in Settings → GitLab integration, one per hostname. Git matches the repository's protocol, hostname, and port. SSH uses your local keys. When cloning, you can connect a new instance or select another server and review the destination URL. The review inbox and notifications sync all linked accounts. Requests are grouped by account and role counts span all instances. Merging keeps the source branch by default. Select **Delete source branch** to request deletion when permitted.
 - When GitLab moves to a new hostname with the same project paths, choose **Migrate instance** on the old server and verify the new account with `glab`. Review fetch and push URLs for projects in GitKit, select repositories, verify read access, then confirm. For a new SSH host, verify its fingerprint in a terminal first. Migration never pushes or edits `.gitmodules`. Use **Roll back migration** on the same page to restore the last batch of URLs and instance links.
 - If you already linked the new instance, choose **Update remote URLs** on its card. Select the previous server, preview the changes, verify read access and confirm. You can also start from the update report to limit the scan to failed projects. If some checks fail, keep only verified repositories. Updating and rolling back these URLs leaves linked instances and accounts unchanged.
 - Give each instance a name and network preference. Select **Private VPN** and enter a VPN name to see a reminder if the host times out or becomes unreachable. **Automatic** suggests checking a VPN only for custom hosts. GitKit keeps linked accounts and rechecks when you return to the settings page. It does not inspect system VPN settings.

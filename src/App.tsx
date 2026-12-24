@@ -3524,7 +3524,7 @@ function settingsPageStyle(t: ThemeColors): React.CSSProperties {
   } as React.CSSProperties;
 }
 
-function SettingsFormDialog({ title, Icon, onClose, width = 520, children }: {
+export function SettingsFormDialog({ title, Icon, onClose, width = 520, children }: {
   title: string; Icon: DlgIcon; onClose: () => void; width?: number; children: React.ReactNode;
 }) {
   const theme = useTheme();
@@ -4056,7 +4056,7 @@ function IntegrationSettings({ provider, paths = [] }: { provider: Provider; pat
     : (!instances.length && loadConn("gitkit.gitlab").url) || "https://gitlab.com" });
   return <section className="gk-settings-page">
     <SettingsHeader title={github ? tx("GitHub 集成") : tx("GitLab 集成")}
-      description={github ? tx("按仓库地址匹配实例，同一实例可关联多个 GitHub 账号。") : tx("Git 操作和合并请求按仓库地址匹配实例。收件箱和通知一次同步一个实例。")}
+      description={github ? tx("按仓库地址匹配实例，同一实例可关联多个 GitHub 账号。") : tx("Git 操作按仓库地址匹配实例。审阅收件箱和通知会同步所有已连接的 GitLab 账号。")}
       action={<button type="button" className="gk-settings-primary" onClick={add}>
         <Plus size={14}/>{github ? tx("添加 GitHub 实例") : tx("添加 GitLab 实例")}
       </button>} />
@@ -4075,16 +4075,6 @@ function IntegrationSettings({ provider, paths = [] }: { provider: Provider; pat
       onUpdateRemotes={github ? undefined : () => setUpdateTarget(url)}
       onEdit={() => { setAddress(url); setDetails({ url, value: readProfile(provider, url) }); }}
       onDisconnect={account => disconnect(url, account)} />)}
-    {!github && instances.length > 1 && <div className="gk-settings-sheet"><SettingsRow label={tx("收件箱和通知")}>
-      <select className="gk-settings-input max-w-[60%]" aria-label={tx("收件箱和通知")} value={instances[0]}
-        onChange={event => {
-          const selected = event.target.value;
-          try { saveGlabInstances([selected, ...instances.filter(url => url !== selected)]); }
-          catch (cause) { toast.error(String(cause)); }
-        }}>
-        {instances.map(url => <option key={url} value={url}>{instanceName(provider, url)}</option>)}
-      </select>
-    </SettingsRow></div>}
     <DialogPresence>{updateTarget ? <RepositoryUpdateDialog targets={[updateTarget]} paths={paths}
       onClose={() => setUpdateTarget("")} onChanged={() => setLast(backups()[0])} /> : null}</DialogPresence>
     <DialogPresence>{migration ? <SettingsFormDialog title={migration.undo ? tx("回滚迁移") : tx("迁移 GitLab 实例")}
@@ -4781,7 +4771,7 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
             {section === "github" && <IntegrationSettings provider="GitHub" />}
             {section === "projects" && <ProjectPrefsSettings identities={identities} />}
             {section === "lanes" && <LanesSettings theme={t} project={lanesProject} />}
-            {section === "ai" && <AiSettings projects={projects} />}
+            {section === "ai" && <AiSettings projects={projects} Dialog={SettingsFormDialog} />}
             {section === "daily" && (
               <DailyCheckSettings cfg={dailyCheck} setCfg={setDailyCheck}
                 onRunNow={onRunCheckNow} busy={checkBusy} progress={checkProgress} projectCount={projectPaths.length} />
@@ -6500,7 +6490,6 @@ export default function App() {
   const [checkFocused, setCheckFocused] = useState(false);
   const [credentialRevision, setCredentialRevision] = useState(0);
   const glabInstances = useMemo(readGlabInstances, [credentialRevision]);
-  const glabInstance = glabInstances[0] ?? ""; // Only the inbox follows this selection.
   useEffect(() => {
     const remotesChanged = () => {
       realCache.current.clear();
@@ -6537,7 +6526,7 @@ export default function App() {
     void invoke("mr_set_notifications", { enabled: mrNotifications, sound: reviewSound ? reviewTone : null })
       .catch(error => toast.error(String(error)));
   }, [mrNotifications, reviewSound, reviewTone]);
-  const mr = useMergeRequests({url: glabInstance, credentialRevision, language});
+  const mr = useMergeRequests({urls: glabInstances, credentialRevision, language});
   const worktreeVisible = detailOpen && viewChanges && mr.selectedId === null;
   useEffect(() => {
     const previous = workingPreviewContext.current;
@@ -6602,19 +6591,26 @@ export default function App() {
   useEffect(() => {
     if (!inboxEnabled || !mrNotifications) return;
     let disposed = false;
-    const pending = new Map<number, MrNotificationNotice>();
-    const toastId = "gitlab-review-requested";
-    const present = (notice: MrNotificationNotice) => {
+    const pending = new Map<string, MrNotificationNotice>();
+    const displayed = new Set<string>();
+    const present = (notice: MrNotificationNotice, id: string) => {
       const current = () => !disposed && mrNotificationsRef.current && inboxRef.current.key === inboxKey
-        && inboxRef.current.snapshot?.epoch === notice.epoch;
+        && inboxRef.current.byEpoch(notice.epoch);
       if (!current() || document.visibilityState !== "visible") return;
-      pending.delete(notice.noticeId);
+      pending.delete(id);
+      const toastId = `gitlab-review-requested:${id}`;
+      displayed.add(toastId);
+      const forget = () => { displayed.delete(toastId); };
       toast.info(notice.title, { id: toastId, description: notice.description, duration: 10000,
+        onDismiss: forget, onAutoClose: forget,
         action: { label: tx("查看合并请求"), onClick: () => {
-          if (!current()) return;
+          forget();
+          const account = current();
+          if (!account) return;
+          setGithubSelected(false);
           setDiffExpanded(false);
-          if (notice.count === 1 && inboxRef.current.snapshot?.items.some(item => item.id === notice.mrId)) {
-            void inboxRef.current.select(notice.mrId);
+          if (notice.count === 1 && account.snapshot?.items.some(item => item.id === notice.mrId)) {
+            void inboxRef.current.select(notice.mrId, notice.epoch);
           } else inboxRef.current.backList();
         } },
       });
@@ -6623,29 +6619,27 @@ export default function App() {
       });
     };
     const flush = () => {
-      const epoch = inboxRef.current.snapshot?.epoch;
-      for (const notice of pending.values()) {
-        // Leave time for the native acknowledgement before its fallback fires.
-        if (Date.now() + 250 >= notice.expiresAt || (epoch !== undefined && notice.epoch < epoch)) {
-          pending.delete(notice.noticeId);
-        } else if (epoch === notice.epoch) present(notice);
+      for (const [id, notice] of pending) {
+        // Other hosts may have newer epochs before this one finishes connecting.
+        if (Date.now() + 250 >= notice.expiresAt) pending.delete(id);
+        else present(notice, id);
       }
     };
     flushMrNotices.current = flush;
     const registration = listen<MrNotificationNotice>("gitlab-review-requested", ({ payload }) => {
       if (disposed || inboxRef.current.key !== inboxKey || document.visibilityState !== "visible") return;
-      pending.set(payload.noticeId, payload);
+      pending.set(`${payload.epoch}:${payload.noticeId}`, payload);
       if (pending.size > 16) pending.delete(pending.keys().next().value!);
       flush();
     }).catch(() => undefined);
     return () => {
       disposed = true;
       flushMrNotices.current = undefined;
-      toast.dismiss(toastId);
+      displayed.forEach(id => toast.dismiss(id));
       void registration.then(unlisten => unlisten?.());
     };
   }, [inboxEnabled, inboxKey, mrNotifications]);
-  useEffect(() => { flushMrNotices.current?.(); }, [mr.snapshot?.epoch]);
+  useEffect(() => { flushMrNotices.current?.(); }, [mr.accounts]);
   const mrFiles = useMemo(() => mr.diffVersion ? mrCommitFiles(mr.diffVersion) : [], [mr.diffVersion, language]);
   const checkRevisionRef = useRef(-1);
   const completedCheckRef = useRef(0);
@@ -6714,6 +6708,7 @@ export default function App() {
         gitlab: glabInstances,
       };
       void invoke<{ error?: string }>("mcp_sync", { workspace }).then(({ error }) => {
+        window.dispatchEvent(new Event("gitkit-mcp-synced"));
         if (error) toast.error(tx("请在设置的 AI 菜单中检查 MCP 服务"), { description: error });
       }).catch(error => toast.error(tf("同步 MCP 仓库失败，{0}", error)));
     };
@@ -7352,8 +7347,10 @@ export default function App() {
   const currentRequest = useBranchRequest(prConnection, hasHead ? currentBranch : "");
   const laneRequestBranches = useMemo(() =>
     lanesBranches.filter((b) => !b.isRemote).map((b) => ({ name: b.name, head: b.head })), [lanesBranches]);
+  const laneInbox = prConnection?.provider === "gitlab"
+    ? mr.accounts.find(account => account.url === prConnection.instanceUrl.replace(/\/+$/, "")) : undefined;
   const { requests: laneRequests, refresh: refreshLaneRequest } = useLaneRequests(hasHead ? prConnection : null, laneRequestBranches,
-    mr.snapshot?.items, mr.snapshot?.instanceUrl ?? (glabInstance || "https://gitlab.com"), (connection, request) => {
+    laneInbox?.snapshot?.items, laneInbox?.url ?? null, (connection, request) => {
       if (!path || !prRemote || activePathRef.current !== path || latestConnection.current !== connection) return;
       if (request.source === currentBranch) currentRequest.refresh();
       void refreshReviewRemote(path, prRemote, connection.ghAccount ?? null).catch(error => {
@@ -7366,12 +7363,12 @@ export default function App() {
   const term = requestSettingsSection === "github" ? tx("拉取请求") : tx("合并请求");
   const openRequest = async (item: PlatformRequest) => {
     if (!prConnection || !stillHere()) return;
-    const inboxInstance = glabInstance.replace(/\/+$/, "");
-    if (prConnection.provider === "gitlab" && mr.enabled && prConnection.instanceUrl.replace(/\/+$/, "") === inboxInstance) {
-      const snapshot = mr.snapshot?.items.some(row => row.id === item.id) ? mr.snapshot : await mr.refresh().catch(() => null);
-      if (!stillHere()) return;
+    if (laneInbox) {
+      const snapshot = laneInbox.snapshot?.items.some(row => row.id === item.id) ? laneInbox.snapshot
+        : await mr.refreshAccount(laneInbox.url).catch(() => null);
+      if (!stillHere() || latestConnection.current !== prConnection) return;
       if (snapshot?.items.some(row => row.id === item.id)) {
-        setDiffExpanded(false); await mr.select(item.id); return;
+        setDiffExpanded(false); await mr.select(item.id, snapshot.epoch); return;
       }
     }
     await openPlatformRequest(item.url, prConnection.instanceUrl, prConnection.provider);
@@ -7645,14 +7642,15 @@ export default function App() {
               </div>
   ) : null;
 
-  const confirmedReviews = useMemo(() => new Map<number, { summary: MrSummary; refreshed: Set<string> }>(), [mr.key]);
-  const syncReviewedMerge = useCallback((summary: MrSummary) => {
-    if (summary.state !== "merged") return;
-    const review = confirmedReviews.get(summary.id) ?? { summary, refreshed: new Set<string>() };
-    confirmedReviews.set(summary.id, review);
+  const confirmedReviews = useMemo(() => new Map<string, { instance: string; summary: MrSummary; refreshed: Set<string> }>(), [mr.key]);
+  const syncReviewedMerge = useCallback((summary: MrSummary, instance: string | null | undefined) => {
+    if (summary.state !== "merged" || !instance) return;
+    const reviewKey = JSON.stringify([instance, summary.id]);
+    const review = confirmedReviews.get(reviewKey) ?? { instance, summary, refreshed: new Set<string>() };
+    confirmedReviews.set(reviewKey, review);
     for (const { path: repoPath } of projects) {
       const repoRemotes = repoPath === path ? remotes : realCache.current.get(repoPath)?.remotes;
-      const remote = repoRemotes?.find(r => requestRepository(r.url, glabInstance) === summary.projectPathWithNamespace);
+      const remote = repoRemotes?.find(r => requestRepository(r.url, instance) === summary.projectPathWithNamespace);
       if (!remote) continue;
       const key = JSON.stringify([repoPath, remote.name, remote.url, summary.id]);
       if (review.refreshed.has(key)) continue;
@@ -7664,29 +7662,31 @@ export default function App() {
         if (activePathRef.current === repoPath) toast.warning(tx("合并已完成，分支列表刷新失败"), { description: String(error) });
       });
     }
-  }, [path, projects, prUrl, remotes, glabInstance, confirmedReviews, refreshLaneRequest, refreshReviewRemote]);
+  }, [path, projects, prUrl, remotes, confirmedReviews, refreshLaneRequest, refreshReviewRemote]);
 
   // The detail can confirm a pending submission. Keep that confirmation until
   // a matching project has loaded its remotes, even if the drawer closes first.
   const reviewedSummary = mr.latest?.summary ?? mr.detail?.summary;
   useEffect(() => {
-    if (reviewedSummary?.state === "merged") syncReviewedMerge(reviewedSummary);
-    for (const { summary } of confirmedReviews.values()) {
-      if (reviewedSummary?.state !== "merged" || summary.id !== reviewedSummary.id) syncReviewedMerge(summary);
+    const reviewedInstance = mr.snapshot?.instanceUrl;
+    if (reviewedSummary?.state === "merged") syncReviewedMerge(reviewedSummary, reviewedInstance);
+    for (const { summary, instance } of confirmedReviews.values()) {
+      if (reviewedSummary?.state !== "merged" || instance !== reviewedInstance || summary.id !== reviewedSummary.id)
+        syncReviewedMerge(summary, instance);
     }
-  }, [reviewedSummary, syncReviewedMerge, confirmedReviews]);
+  }, [reviewedSummary, mr.snapshot?.instanceUrl, syncReviewedMerge, confirmedReviews]);
 
   const mergeReviewedRequest: typeof mr.merge = async options => {
     try {
       const result = await mr.merge(options);
-      if (result.state === "merged" && result.summary) syncReviewedMerge(result.summary);
+      if (result.state === "merged" && result.summary) syncReviewedMerge(result.summary, mr.snapshot?.instanceUrl);
       return result;
     } finally {
       currentRequest.refresh();
     }
   };
 
-  const mrDetail = mr.selectedId !== null ? <MergeRequestDetail key={`${mr.key}:${mr.selectedId}`}
+  const mrDetail = mr.selectedId !== null ? <MergeRequestDetail key={`${mr.key}:${mr.snapshot?.epoch}:${mr.selectedId}`}
               theme={theme} detail={mr.detail} latest={mr.latest} snapshot={mr.snapshot}
               loading={mr.loading} error={mr.error} files={mrFiles} diffVersion={mr.diffVersion}
               diffLoading={mr.diffLoading} diffError={mr.diffError} discussions={mr.discussions}
@@ -7768,12 +7768,13 @@ export default function App() {
     } catch { show(tx("无法确定推送目标，请检查 Git 配置")); }
   };
   const githubCount = githubAccounts.reduce((sum, account) => sum + (account.items?.length ?? 0), 0);
-  const inboxCount = (mr.snapshot?.total ?? 0) + githubCount;
+  const inboxCount = mr.accounts.reduce((sum, a) => sum + (a.snapshot?.total ?? 0), githubCount);
+  const gitlabPending = mr.accounts.some(a => a.snapshot?.lastCheckedAt == null && !a.error && !a.snapshot?.error);
   const lanesInbox = {
     configured: mr.enabled || githubAccounts.length > 0,
-    total: inboxCount || (githubAccounts.some(a => a.items === null) || (mr.enabled && mr.snapshot?.lastCheckedAt == null) ? null : 0),
-    failed: !inboxCount && !!(mr.syncError || mr.snapshot?.error || githubAccounts.some(a => a.error)),
-    unread: mr.snapshot?.unseenIds.length ?? 0,
+    total: inboxCount || (githubAccounts.some(a => a.items === null) || gitlabPending ? null : 0),
+    failed: !inboxCount && (mr.accounts.some(a => a.error || a.snapshot?.error) || githubAccounts.some(a => a.error)),
+    unread: mr.accounts.reduce((sum, a) => sum + (a.snapshot?.unseenIds.length ?? 0), 0),
     anchorRef: mr.anchorRef as { current: HTMLElement | null },
     open: mr.listOpen,
     onToggle: mr.toggleList,
@@ -7953,13 +7954,13 @@ export default function App() {
                   openTimelineCommit(commit);
                 }} />
             )} />
-          <MergeRequestPopover theme={theme} snapshot={mr.snapshot} open={mr.listOpen}
-            glabInstance={glabInstance} onRetryGithub={retryGithub} githubAccounts={githubAccounts} githubSelected={githubAccounts.length > 0 && (githubSelected || !mr.enabled)}
+          <MergeRequestPopover theme={theme} gitlabAccounts={mr.accounts} inboxKey={mr.key} open={mr.listOpen}
+            onRetryGithub={retryGithub} githubAccounts={githubAccounts} githubSelected={githubAccounts.length > 0 && (githubSelected || !mr.enabled)}
             onProvider={setGithubSelected} onOpenGithub={(account, item) => {
               const target = account.url + "/" + item.repository.split("/").map(encodeURIComponent).join("/") + "/pull/" + item.number;
               void openPlatformRequest(target, account.url, "github").catch(error => toast.error(tf("打开请求失败：{0}", error)));
-            }} configured={mr.enabled} error={mr.syncError} anchorRef={mr.anchorRef} onClose={mr.closeList}
-            onSelect={(mrId) => { setDiffExpanded(false); setDetailOpen(false); void mr.select(mrId); }} onRefresh={mr.refresh}
+            }} configured={mr.enabled} anchorRef={mr.anchorRef} onClose={mr.closeList}
+            onSelect={(mrId, epoch) => { setDiffExpanded(false); setDetailOpen(false); void mr.select(mrId, epoch); }} onRefresh={mr.refreshAll}
             onConfigure={() => { mr.closeList(); setSettingsSection("gitlab"); setSettingsOpen(true); }} />
         </div>
 

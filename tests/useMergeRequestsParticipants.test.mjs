@@ -16,7 +16,7 @@ const detail = {summary:{id:501,projectId:10,iid:1,sha:'source',targetBranch:'ma
   diffRefs:refs,diffVersions:[version],blockingDiscussionsResolved:true};
 const updated = {...detail,summary:{...detail.summary,updatedAt:'2026-10-09T00:00:01Z'},assignees:[nextUser]};
 const candidates = {users:[nextUser],nextPage:2};
-const snapshot = {revision:1,epoch:1,total:2,user:author,selectedDetail:null};
+const snapshot = {instanceUrl:'https://gitlab.example',revision:1,epoch:1,total:2,user:author,selectedDetail:null};
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -27,10 +27,10 @@ const source = ts.transpileModule(readFileSync(new URL('../src/useMergeRequests.
 const plain = value => JSON.parse(JSON.stringify(value));
 
 // Run the real hook with deterministic state/effect scheduling and deferred native responses.
-function harness(handler = () => undefined) {
+function harness(handler = () => undefined, urls = [snapshot.instanceUrl]) {
   const slots = [], effectDeps = [], cleanups = [], effects = [], calls = [];
   let cursor = 0, accountEpoch = 1, eventRevision = 1, listener;
-  let props = {url:'https://gitlab.example',credentialRevision:1};
+  let props = {urls,credentialRevision:1};
   const react = {
     useState(initial) {
       const index = cursor++;
@@ -58,6 +58,7 @@ function harness(handler = () => undefined) {
     calls.push({command,args});
     const handled = handler(command,args);
     if (handled !== undefined) return handled;
+    if (command === 'mr_set_instances') return 1;
     if (command === 'glab_account_identity') return accountEpoch;
     if (command === 'mr_configure' || command === 'mr_snapshot' || command === 'mr_refresh')
       return {...snapshot,epoch:accountEpoch};
@@ -95,7 +96,7 @@ function harness(handler = () => undefined) {
     async ready() {
       render();
       let hook = await settle();
-      await hook.select(detail.summary.id);
+      await hook.select(detail.summary.id,accountEpoch);
       hook = render();
       hook.onTabChange('changes');
       return settle();
@@ -220,8 +221,8 @@ test('account and MR changes discard candidate reads, including leaving and reop
     const pending = hook.participantCandidates('',1);
     const rejected = assert.rejects(pending,/账号、合并请求/);
     if (change === 'account') await testHook.switchAccount();
-    else if (change === 'mr') await hook.select(502);
-    else {hook.backWorkspace();await testHook.render().select(501);}
+    else if (change === 'mr') await hook.select(502,1);
+    else {hook.backWorkspace();await testHook.render().select(501,1);}
     read.resolve(candidates);
     await rejected;
   }
@@ -259,8 +260,8 @@ test('account and MR switches during a write report uncertainty and never apply 
     const hook = await testHook.ready();
     const pending = hook.updateParticipants('assignee',[11],[8]);
     if (change === 'account') await testHook.switchAccount();
-    else if (change === 'mr') await hook.select(502);
-    else {hook.backWorkspace();await testHook.render().select(501);}
+    else if (change === 'mr') await hook.select(502,1);
+    else {hook.backWorkspace();await testHook.render().select(501,1);}
     write.resolve({state:'updated',message:'Updated',detail:updated});
     assert.equal((await pending).state,'uncertain');
     const selected = await testHook.settle();
@@ -272,11 +273,11 @@ test('account and MR switches during a write report uncertainty and never apply 
 test('stale handlers cannot start reads or writes for a selection changed before React renders', async () => {
   const testHook = harness();
   const hook = await testHook.ready();
-  await hook.select(502);
+  await hook.select(502,1);
   await assert.rejects(hook.updateParticipants('assignee',[11],[8]),/合并请求/);
   await assert.rejects(hook.participantCandidates('',1),/合并请求/);
   testHook.render();
-  await hook.select(501);
+  await hook.select(501,1);
   const reopened = testHook.render();
   await assert.rejects(hook.updateParticipants('assignee',[11],[8]),/合并请求/);
   await reopened.updateParticipants('assignee',[11],[8]);
@@ -330,4 +331,65 @@ test('a response for a different global MR or project-local identity cannot repl
     assert.equal((await hook.updateParticipants('assignee',[11],[8])).state,'uncertain');
     assert.equal((await testHook.settle()).latest,detail);
   }
+});
+
+test('two GitLab hosts with the same MR id keep separate selections, visibility and writes', async () => {
+  const other = {...snapshot, instanceUrl:'https://second.example', epoch:2};
+  const firstRead = deferred();
+  const h = harness((command, args) => {
+    if (command === 'mr_configure') return args.config.url === other.instanceUrl ? other : snapshot;
+    if (command === 'mr_snapshot' || command === 'mr_refresh') return args.epoch === 2 ? other : snapshot;
+    if (command === 'mr_detail') return args.epoch === 1 ? firstRead.promise : detail;
+    if (command === 'mr_merge') return {state:'merged',summary:detail.summary};
+  }, [snapshot.instanceUrl, other.instanceUrl]);
+  h.render();
+  let hook = await h.settle();
+  assert.deepEqual(plain(hook.accounts.map(a => a.snapshot.epoch)), [1,2]);
+  const late = hook.select(501,1);
+  await h.render().select(501,2);
+  firstRead.resolve(updated);
+  await late;
+  hook = h.emit(updated);
+  assert.equal(hook.detail, detail);
+  assert.equal(hook.latest, detail);
+  assert.equal(hook.snapshot.epoch, 2);
+  const reported = h.calls.filter(c => c.command === 'mr_visibility').slice(-2);
+  assert.deepEqual(reported.map(c => [c.args.epoch,c.args.visibility.detailId]), [[1,null],[2,501]]);
+  await hook.merge({reviewedSha:'source',squash:false,deleteSource:false});
+  const merge = h.calls.find(c => c.command === 'mr_merge');
+  assert.equal(merge.args.epoch, 2);
+  assert.equal(merge.args.deleteSource, false);
+  await hook.select(501,1);
+  await assert.rejects(hook.merge({reviewedSha:'source',squash:false,deleteSource:true}));
+  assert.equal(h.calls.filter(c => c.command === 'mr_merge').length,1);
+  assert.equal(h.render().detail,updated);
+});
+
+test('a slow or unavailable GitLab does not block the other inbox, and refresh retries both', async () => {
+  const blocked = deferred();
+  const other = {...snapshot, instanceUrl:'https://vpn.example', epoch:2};
+  let connected = false;
+  const h = harness((command, args) => {
+    if (command === 'glab_account_identity' && args.instanceUrl === other.instanceUrl && !connected) return blocked.promise;
+    if (command === 'mr_configure' && args.config.url === other.instanceUrl) return other;
+    if ((command === 'mr_snapshot' || command === 'mr_refresh') && args.epoch === 2) return other;
+  }, [other.instanceUrl, snapshot.instanceUrl]);
+  h.render();
+  const waiting = await h.settle();
+  assert.equal(waiting.accounts[0].snapshot,null);
+  assert.equal(waiting.accounts[1].snapshot.epoch,1);
+  blocked.reject(new Error('offline'));
+  const ready = await h.settle();
+  assert.equal(ready.accounts[0].error,'offline');
+  await ready.select(501,1);
+  const selected = h.render();
+  assert.equal(selected.error,null);
+  assert.equal(selected.detail,detail);
+  connected = true;
+  await selected.refreshAll();
+  const recovered = h.render();
+  assert.equal(recovered.accounts[0].error,null);
+  assert.equal(recovered.accounts[0].snapshot.epoch,2);
+  assert.equal(recovered.snapshot.epoch,1);
+  assert.deepEqual(h.calls.filter(c => c.command === 'mr_refresh').map(c => c.args.epoch).sort(),[1,2]);
 });
