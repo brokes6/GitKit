@@ -83,8 +83,9 @@ function useInstanceCheck(provider: Provider, url: string) {
   return { rows, checking, error, retry: () => retry.current() };
 }
 
-export function InstanceCard({ provider, url, accounts, onEdit, onMigrate, onConnect, onDisconnect }: {
+export function InstanceCard({ provider, url, accounts, onEdit, onMigrate, onUpdateRemotes, onConnect, onDisconnect }: {
   provider: Provider; url: string; accounts: GithubAccount[];
+  onUpdateRemotes?: () => void;
   onEdit: () => void; onMigrate?: () => void; onConnect: (account?: GithubAccount) => void; onDisconnect: (account?: GithubAccount) => void;
 }) {
   const { rows, checking, error, retry } = useInstanceCheck(provider, url);
@@ -126,6 +127,7 @@ export function InstanceCard({ provider, url, accounts, onEdit, onMigrate, onCon
             <button type="button" className="gk-settings-quiet" onClick={() => setConfirm(null)}>{tx("取消")}</button>
             <button type="button" className="gk-settings-secondary" onClick={() => { setConfirm(null); onDisconnect(account); }}>{tx("确认解除关联")}</button>
           </> : <>
+            {onUpdateRemotes && <button type="button" className="gk-settings-secondary" onClick={onUpdateRemotes}>{tx("更新仓库地址")}</button>}
             {(!github || !account?.login || state === "unauthorized" || state === "login") &&
               <button type="button" className="gk-settings-quiet" onClick={() => onConnect(account)}>{tx("重新连接")}</button>}
             <button type="button" className="gk-settings-quiet" onClick={() => setConfirm(id)}>{tx("解除关联")}</button>

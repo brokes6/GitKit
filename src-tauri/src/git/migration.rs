@@ -35,20 +35,37 @@ const UNSAFE: &str = "远程地址含凭据或特殊参数，请手动检查";
 const INDIRECT: &str = "存在继承配置或地址重写规则，请手动检查";
 const WRITE: &str = "无法安全写入 Git 配置，请检查权限或锁文件";
 
-fn rewrite(raw: &str, old: &Url, new: &Url) -> Result<Option<String>, String> {
-    let scp = !raw.contains("://");
-    let parsed = if scp {
-        let Some((host, path)) = raw.split_once(':') else {
-            return Ok(None);
-        };
-        if host.contains('/') {
-            return Ok(None);
+fn remote_url(raw: &str) -> Option<Url> {
+    if raw.contains("://") {
+        return Url::parse(raw).ok();
+    }
+    let (host, path) = raw.split_once(':')?;
+    if host.contains(['/', '\\'])
+        || path.starts_with('\\')
+        || (host.len() == 1 && path.starts_with('/'))
+    {
+        return None;
+    }
+    Url::parse(&format!("ssh://{host}/{path}")).ok()
+}
+
+// SSH-only repositories do not tell us the old GitLab API protocol or port.
+// An SSH source matches only SSH URLs, never an HTTP origin on that server.
+fn source_url(source: &str) -> Result<Url, String> {
+    if let Some(host) = source.strip_prefix("ssh://") {
+        let url = Url::parse(source).map_err(|_| READ)?;
+        if url.host_str() != Some(host) || host.contains('*') {
+            return Err(READ.into());
         }
-        Url::parse(&format!("ssh://{host}/{path}"))
-    } else {
-        Url::parse(raw)
+        return Ok(url);
+    }
+    cli_endpoint(source)
+}
+
+fn rewrite(raw: &str, old: &Url, new: &Url) -> Result<Option<String>, String> {
+    let Some(url) = remote_url(raw) else {
+        return Ok(None);
     };
-    let Ok(url) = parsed else { return Ok(None) };
     if url
         .host_str()
         .is_none_or(|h| !h.eq_ignore_ascii_case(old.host_str().unwrap()))
@@ -56,7 +73,7 @@ fn rewrite(raw: &str, old: &Url, new: &Url) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let ssh = url.scheme() == "ssh";
-    if !ssh && url.origin() != old.origin() {
+    if !ssh && (old.scheme() == "ssh" || url.origin() != old.origin()) {
         return Ok(None);
     }
     if url.password().is_some()
@@ -84,7 +101,7 @@ fn rewrite(raw: &str, old: &Url, new: &Url) -> Result<Option<String>, String> {
             format!("{}@", url.username())
         };
         let host = new.host_str().unwrap();
-        if scp {
+        if !raw.contains("://") {
             format!("{user}{host}:{}", raw.split_once(':').unwrap().1)
         } else {
             let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
@@ -152,9 +169,54 @@ fn digest(rows: &Entries) -> String {
 }
 
 const REMOTES: &str = r"^remote\..*\.(url|pushurl)$";
+
+#[derive(Serialize)]
+pub struct Sources {
+    repository: String,
+    origins: Vec<String>,
+}
+
+// Discover from the local config, including push-only URLs. No credentials,
+// paths or SSH usernames leave the backend during discovery.
+fn sources(repo: &str) -> Result<Sources, String> {
+    let file = config_path(repo)?;
+    let mut origins = vec![];
+    for (_, raw) in entries(repo, Some(&file), REMOTES)? {
+        let Some(url) = remote_url(&raw) else {
+            continue;
+        };
+        let Some(host) = url.host_str() else { continue };
+        if host.is_empty() || host.contains('%') {
+            continue;
+        }
+        let origin = match url.scheme() {
+            "http" | "https" => url.origin().ascii_serialization(),
+            "ssh" => format!("ssh://{}", host.to_ascii_lowercase()),
+            _ => continue,
+        };
+        if source_url(&origin).is_ok() && !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    Ok(Sources {
+        repository: repository_id(&file)?,
+        origins,
+    })
+}
+
+#[tauri::command]
+pub async fn migration_sources(path: String) -> Result<Sources, String> {
+    run_blocking(move || sources(&path)).await
+}
+
 fn preview(repo: &str, source: &str, target: &str) -> Result<Plan, String> {
-    let (old, new) = (cli_endpoint(source)?, cli_endpoint(target)?);
-    if old.host() == new.host() || (old.scheme() == "https" && new.scheme() != "https") {
+    let (old, new) = (source_url(source)?, cli_endpoint(target)?);
+    if old
+        .host_str()
+        .unwrap()
+        .eq_ignore_ascii_case(new.host_str().unwrap())
+        || (old.scheme() == "https" && new.scheme() != "https")
+    {
         return Err("请使用不同的主机，且不要从 HTTPS 降级到 HTTP".into());
     }
     let file = config_path(repo)?;
@@ -219,6 +281,20 @@ pub async fn preview_migration(
     run_blocking(move || preview(&path, &source, &target)).await
 }
 
+// Git may include credentials or server-supplied text in diagnostics.
+fn read_failure(stderr: &[u8]) -> &'static str {
+    let error = String::from_utf8_lossy(stderr);
+    if error.contains("Host key verification failed")
+        || error.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+    {
+        "SSH 主机指纹验证失败，请与管理员核对新主机指纹后重试。"
+    } else if error.contains("Permission denied (publickey") {
+        "SSH 身份验证失败，请检查新主机是否使用正确的密钥。"
+    } else {
+        "无法读取新仓库，请检查路径、权限或 SSH 主机信任"
+    }
+}
+
 #[tauri::command]
 pub async fn verify_migration(
     path: String,
@@ -245,8 +321,9 @@ pub async fn verify_migration(
             .env("GIT_TERMINAL_PROMPT", "0")
             .env(
                 "GIT_SSH_COMMAND",
-                "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes",
+                "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no",
             )
+            .env("LC_ALL", "C")
             .env("GIT_ALLOW_PROTOCOL", "https:http:ssh")
             .args([
                 "-c",
@@ -260,12 +337,14 @@ pub async fn verify_migration(
         git.args(["ls-remote", "--", url, "HEAD"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         let mut cmd = tokio::process::Command::from(git);
-        let status =
-            tokio::time::timeout(Duration::from_secs(20), cmd.kill_on_drop(true).status()).await;
-        if !matches!(status,Ok(Ok(s)) if s.success()) {
-            return Err("无法读取新仓库，请检查路径、权限或 SSH 主机信任".into());
+        let result =
+            tokio::time::timeout(Duration::from_secs(20), cmd.kill_on_drop(true).output()).await;
+        match result {
+            Ok(Ok(out)) if out.status.success() => (),
+            Ok(Ok(out)) => return Err(read_failure(&out.stderr).into()),
+            _ => return Err(read_failure(&[]).into()),
         }
     }
     Ok(())
@@ -302,7 +381,7 @@ fn apply(repo: &str, source: &str, target: &str, plan: &Plan, undo: bool) -> Res
         if &current != expected || (!undo && preview(repo, source, target)? != *plan) {
             return Err(STALE.into());
         }
-        let old = cli_endpoint(source)?;
+        let old = source_url(source)?;
         let new = cli_endpoint(target)?;
         fs::copy(&file, &lock).map_err(|_| WRITE)?;
         for change in &plan.changes {
@@ -356,30 +435,17 @@ mod tests {
     use super::*;
     const OLD: &str = "https://old.example";
     const NEW: &str = "https://new.example:8443";
-    struct Repo(String);
+    struct Repo(String, #[allow(dead_code)] tempfile::TempDir);
     impl Repo {
         fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "gitkit-migrate-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir(&dir).unwrap();
-            let repo = Self(dir.to_str().unwrap().to_owned());
+            let dir = tempfile::tempdir().unwrap();
+            let repo = Self(dir.path().to_str().unwrap().to_owned(), dir);
             repo.git(&["init", "-q"]);
             repo.git(&["remote", "add", "origin", "https://old.example/a/b.git"]);
             repo
         }
         fn git(&self, args: &[&str]) -> String {
             run_git(&self.0, args).unwrap()
-        }
-    }
-    impl Drop for Repo {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -410,6 +476,82 @@ mod tests {
             f("ssh://git@old.example:2222/a/b").unwrap().unwrap(),
             "ssh://git@new.example:2222/a/b"
         );
+    }
+
+    #[test]
+    fn ssh_failures_distinguish_untrusted_hosts_from_missing_identities() {
+        let host = read_failure(b"Host key verification failed. private remote");
+        let identity = read_failure(b"git@private: Permission denied (publickey).");
+        let generic = read_failure(b"HTTP 403 private token");
+        assert_ne!(host, identity);
+        assert_ne!(generic, host);
+        assert_ne!(generic, identity);
+        assert!(![generic, host, identity]
+            .iter()
+            .any(|msg| msg.contains("private")));
+    }
+
+    #[test]
+    fn discovery_reads_push_only_hosts_without_exposing_credentials_or_paths() {
+        let repo = Repo::new();
+        repo.git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "http://user:secret@old.example:8080/team/repo?token=abc",
+        ]);
+        for url in [
+            "git@SSH.example:a/b",
+            "ssh://git@ssh.example:2222/a/b",
+            "/local/repo",
+            "file:///tmp/repo",
+            "C:/work/repo",
+        ] {
+            repo.git(&["config", "--add", "remote.origin.pushurl", url]);
+        }
+        let result = sources(&repo.0).unwrap();
+        assert_eq!(
+            result.origins,
+            ["http://old.example:8080", "ssh://ssh.example"]
+        );
+        assert_eq!(
+            preview(&repo.0, &result.origins[0], NEW).unwrap_err(),
+            UNSAFE
+        );
+    }
+
+    #[test]
+    fn ssh_only_source_preserves_ports_and_leaves_http_alone() {
+        let repo = Repo::new();
+        repo.git(&[
+            "config",
+            "remote.origin.pushurl",
+            "ssh://git@old.example:2222/team/repo.git",
+        ]);
+        let initial = repo.git(&["remote", "-v"]);
+        let source = "ssh://old.example";
+        let plan = preview(&repo.0, source, NEW).unwrap();
+        assert_eq!(plan.changes.len(), 1);
+        assert_eq!(
+            plan.changes[0].after,
+            "ssh://git@new.example:2222/team/repo.git"
+        );
+        apply(&repo.0, source, NEW, &plan, false).unwrap();
+        assert_eq!(
+            repo.git(&["remote", "get-url", "origin"]).trim(),
+            "https://old.example/a/b.git"
+        );
+        apply(&repo.0, source, NEW, &plan, true).unwrap();
+        assert_eq!(repo.git(&["remote", "-v"]), initial);
+        for bad in [
+            "ssh://old.example:2222",
+            "ssh://git@old.example",
+            "ssh://old.example/path",
+            "ssh://new.example",
+            "ssh://",
+        ] {
+            assert!(preview(&repo.0, bad, NEW).is_err());
+        }
     }
 
     #[test]

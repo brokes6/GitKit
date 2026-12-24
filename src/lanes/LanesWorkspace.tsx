@@ -5,6 +5,7 @@ import { LaneContextMenu } from "./LaneContextMenu";
 import { CommitPreview } from "./CommitPreview";
 import { DialogPresence } from "../DialogPresence";
 import { LaneColorsProvider, useBranchColor } from "./laneColors";
+import { laneActivity, playLaneBloom, type LaneMark } from "./laneActivity";
 import { toast } from "sonner";
 import { buildStackModel } from "./stackModel";
 import { buildLaneViews, laneLinks, selectLaneIds, touchesCommit } from "./laneLayout";
@@ -157,6 +158,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
         rippled.current.add(s.key);
         const el = stage.querySelector<HTMLElement>(`[data-slot-key="${s.key}"]`);
         if (!el) continue;
+        playLaneBloom(el);
         const r = el.getBoundingClientRect();
         pixelRef.current?.ripple(r.left - box.left + laneWidth / 2, r.bottom - box.top);
       }
@@ -164,29 +166,27 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     return () => cancelAnimationFrame(raf);
   }, [slots, count]);
 
-  // The dock confirms pushes. When a shown branch finishes a pull, gains a new
-  // tip, or gets its first request, a surge runs down its line and the field
-  // ripples from its dot. Only changes between two loads of the same repository count.
-  const marks = useRef<{ path: string; byLane: Map<string, readonly [number, number, string, boolean]> } | null>(null);
+  // Compare snapshots only within the same repository. Newly mounted lanes
+  // already get their animation from the slot entrance above.
+  const marks = useRef<{ path: string; byLane: Map<string, LaneMark> } | null>(null);
   const requests = props.requests;
   useEffect(() => {
     if (!model) return;
     const before = marks.current?.path === path ? marks.current.byLane : null;
-    const byLane = new Map(views.map((v) =>
-      [v.id, [v.branch.ahead, v.branch.behind, v.branch.head, !!requests?.[v.id]] as const]));
+    const byLane = new Map(views.map(({ id, branch: { head, ahead, behind } }) =>
+      [id, { head, ahead, behind, current: id === current, requested: !!requests?.[id] }]));
     marks.current = { path, byLane };
     if (!before) return;
     const stage = stageRef.current;
     const root = stage?.closest(".lk-root");
     if (!stage || !root) return;
-    for (const [id, [ahead, behind, head, requested]] of byLane) {
-      const was = before.get(id);
-      if (!was) continue;
-      const pulled = was[1] > 0 && behind === 0;
-      const moved = was[2] !== head && ahead >= was[0];
-      if (!pulled && !moved && (was[3] || !requested)) continue;
+    for (const [id, mark] of byLane) {
+      const activity = laneActivity(before.get(id), mark);
+      if (!activity) continue;
       const card = stage.querySelector<HTMLElement>(`[data-lane-card="${CSS.escape(id)}"]`);
       if (!card) continue;
+      playLaneBloom(card);
+      if (activity !== "surge") continue;
       // The surge ends where the branch line does: the oldest listed row or the fork marker.
       const end = card.querySelector(".lk-fork") ?? card.querySelector(".lk-commits > :last-child");
       const top = card.getBoundingClientRect().top;
@@ -198,7 +198,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
       const box = root.getBoundingClientRect(), r = card.getBoundingClientRect();
       pixelRef.current?.ripple(r.left - box.left + 22, r.top - box.top + 24);
     }
-  }, [model, views, path, requests]);
+  }, [model, views, path, requests, current]);
 
   const [focus, setFocus] = useState<{ slotKey: number; branch: string } | null>(null);
   const [preview, setPreview] = useState<CommitPreviewTarget | null>(null);
@@ -238,7 +238,12 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     if (order[at] === branch) return;
     const next: Record<number, string> = { ...pins, [at]: branch };
     const from = order.indexOf(branch);
-    if (from >= 0 && order[at]) next[from] = order[at];
+    if (from >= 0 && order[at]) {
+      next[from] = order[at];
+      // Swapping two visible lanes reuses both slots, so there is no entrance.
+      const target = stageRef.current?.querySelector<HTMLElement>(`[data-slot-key="${shown[from].key}"]`);
+      if (target) playLaneBloom(target);
+    }
     setPins(next);
   });
   const onPick = useEvent((slotKey: number, branch: string) => {

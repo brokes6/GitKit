@@ -15,6 +15,35 @@ export interface MigrationRow extends Partial<MigrationItem> {
   error?: string;
 }
 
+export interface MigrationSources { repository: string; origins: string[] }
+
+// Match the backend: HTTP requires the exact origin, while SSH follows the
+// hostname regardless of its port. Count a shared Git config only once.
+export function sourceChoices(scans: MigrationSources[], target: string, githubHosts: string[]) {
+  const destination = new URL(target);
+  const excluded = new Set([destination.hostname, "github.com", ...githubHosts]);
+  const sources = new Map<string, Set<string>>();
+  for (const { repository, origins } of scans) {
+    for (const origin of origins) {
+      const url = new URL(origin);
+      if (excluded.has(url.hostname) || (destination.protocol === "http:" && url.protocol === "https:")) continue;
+      const repos = sources.get(origin) ?? new Set<string>();
+      repos.add(repository);
+      sources.set(origin, repos);
+    }
+  }
+  const covered = new Set<string>();
+  for (const [origin, repos] of sources) {
+    if (origin.startsWith("ssh://")) continue;
+    const ssh = "ssh://" + new URL(origin).hostname;
+    for (const id of sources.get(ssh) ?? []) repos.add(id);
+    covered.add(ssh);
+  }
+  return [...sources].filter(([source]) => !covered.has(source))
+    .map(([source, repos]) => ({ source, count: repos.size }))
+    .sort((a, b) => b.count - a.count || a.source.localeCompare(b.source));
+}
+
 // A linked checkout cannot be excluded independently of the main worktree.
 export function groupWorktrees(rows: MigrationRow[]) {
   const grouped = new Map<string, MigrationRow>();
@@ -39,6 +68,7 @@ export interface Backup {
   after: string[];
   items: MigrationItem[];
   date: number;
+  repositoriesOnly?: boolean;
 }
 
 const key = "gitkit.glab.migrations";

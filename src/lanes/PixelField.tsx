@@ -10,8 +10,7 @@ import type { FieldRenderer, FieldTheme, Ripple } from "./pixelFieldShared";
 
 // A slow, dithered pixel field behind the lanes. Brightness comes from two
 // drifting layers of value noise, quantised with a 4×4 Bayer matrix so it reads
-// as discrete pixels rather than a gradient. Cards are opaque, so it only shows
-// in the gutters and empty lanes.
+// as discrete pixels in the gutters. Lane glass diffuses the field under text.
 //
 // Cheap by design: drawn by a WebGL fragment shader (Canvas2D fallback), ~20 fps,
 // woken by a timer rather than a 60 Hz rAF poll, paused when the window is hidden,

@@ -1,8 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { movedInstances, restoredInstances, inBatches, saveBackups, backups } from "../src/migration.ts";
+import { movedInstances, restoredInstances, inBatches, saveBackups, backups, sourceChoices } from "../src/migration.ts";
 
 const source = "https://old.example", target = "https://new.example", other = "https://other.example";
+test("discover an unlinked previous host, including SSH and shared checkouts without duplicate counts", () => {
+  const http = "http://old.example", ssh = "ssh://old.example";
+  const rows = [
+    { repository: "one", origins: [http, ssh] },
+    { repository: "one", origins: [http] },
+    { repository: "two", origins: [ssh] },
+    { repository: "three", origins: [target, "ssh://new.example", "https://github.com", "ssh://enterprise.example"] },
+    { repository: "four", origins: ["ssh://other.example"] },
+  ];
+  assert.deepEqual(sourceChoices(rows, target, ["enterprise.example"]), [
+    { source: http, count: 2 }, { source: "ssh://other.example", count: 1 },
+  ]);
+});
+test("keep distinct origins separate and never offer an HTTPS downgrade", () => {
+  const rows = [
+    { repository: "one", origins: [source, source + ":8080"] },
+    { repository: "two", origins: ["ssh://old.example"] },
+  ];
+  assert.deepEqual(sourceChoices(rows, target, []), [{ source, count: 2 }, { source: source + ":8080", count: 2 }]);
+  assert.deepEqual(sourceChoices(rows, "http://new.example", []), [{ source: "ssh://old.example", count: 1 }]);
+});
 test("full and partial moves preserve the inbox slot and existing connections", () => {
   assert.deepEqual(movedInstances([other, source], source, target, true), [other, target]);
   assert.deepEqual(movedInstances([source, other, target], source, target, false), [target, source, other]);

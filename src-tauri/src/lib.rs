@@ -8,6 +8,8 @@ mod github_token;
 mod merge_requests;
 mod network;
 mod review_sound;
+#[cfg(target_os = "macos")]
+mod status_menu;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,6 +22,14 @@ pub fn run() {
         .on_window_event(|window, event| {
             use tauri::Manager;
             if window.label() != "main" { return; }
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if status_menu::hide_main(window) {
+                    api.prevent_close();
+                    git::suspend_project_watches(window.app_handle());
+                }
+                return;
+            }
             let background = matches!(event, tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Destroyed)
                 || (matches!(event, tauri::WindowEvent::Resized(_))
                     && (window.is_minimized().unwrap_or(true) || !window.is_visible().unwrap_or(false)));
@@ -33,11 +43,20 @@ pub fn run() {
             // across launches; updater + process power in-app auto-update.
             #[cfg(desktop)]
             {
-                app.handle()
-                    .plugin(tauri_plugin_window_state::Builder::default().build())?;
+                let window_state = tauri_plugin_window_state::Builder::default();
+                // Quitting from the menu bar must not persist a hidden window.
+                #[cfg(target_os = "macos")]
+                let window_state = window_state.with_state_flags(
+                    tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::VISIBLE
+                );
+                app.handle().plugin(window_state.build())?;
                 app.handle()
                     .plugin(tauri_plugin_updater::Builder::new().build())?;
                 app.handle().plugin(tauri_plugin_process::init())?;
+            }
+            #[cfg(target_os = "macos")]
+            if let Err(error) = status_menu::setup(app.handle()) {
+                eprintln!("GitKit menu bar unavailable: {error}");
             }
             // Windows has no equivalent of macOS's Overlay title bar, so drop the
             // native decorations and let the app draw its own immersive top bar +
@@ -52,6 +71,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            status_menu::sync_status_menu,
             git::mcp::mcp_sync,
             git::mcp::mcp_status,
             git::mcp::mcp_configure,
@@ -175,6 +196,7 @@ pub fn run() {
             git::github_create_repo,
             git::gitlab_create_repo,
             git::git_remote_add,
+            git::migration::migration_sources,
             git::migration::preview_migration,
             git::migration::verify_migration,
             git::migration::apply_migration,
@@ -183,6 +205,12 @@ pub fn run() {
             git::stop_watch,
             git::project_watch_configure,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running GitKit");
+        .build(tauri::generate_context!())
+        .expect("error while building GitKit")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                status_menu::show_main(_app);
+            }
+        });
 }

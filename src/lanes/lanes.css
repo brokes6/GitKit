@@ -91,8 +91,7 @@
   background: var(--lk-chip); font: inherit; color: var(--lk-muted);
 }
 .lk-stage { position: relative; flex: 1; min-height: 0; padding: 0 14px; }
-/* Dithered pixel field behind the whole window; opaque cards hide it, so it
-   shows in the title area, lane gutters and around the dock. */
+/* The field stays sharp in the gutters and diffuses through the lane glass. */
 .lk-pixels { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .lk-lanes { position: relative; display: flex; height: 100%; }
 .lk-message {
@@ -192,18 +191,72 @@
 
 .lk-deck { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .lk-lane { --lk-branch: var(--lk-trunk); }
+
+/* Share the material with the appearance preview. Keep the solid surface
+   token for rail nodes, row highlights and the no-blur fallback. */
+.lk-branch-glass {
+  --lk-lane-surface: color-mix(in srgb, var(--lk-text) 3.5%, var(--lk-card));
+  --lk-glass-rim: rgb(255 255 255 / 11%);
+  --lk-glass-density: 80%;
+  --lk-bloom: var(--lk-branch);
+  --lk-bloom-side: color-mix(in srgb, var(--lk-branch) 72%, var(--lk-card));
+  --lk-bloom-strength: 19%;
+  --lk-bloom-height: 156px;
+  position: relative; isolation: isolate; overflow: hidden;
+  background-color: var(--lk-lane-surface);
+  background-image: radial-gradient(ellipse 76% 24% at 95% 108%, color-mix(in srgb, var(--lk-bloom) 6%, transparent), transparent);
+}
+/* Move only the two top gradients. The glass, text and rail stay fixed. */
+.lk-bloom {
+  position: absolute; inset: 0 0 auto; height: var(--lk-bloom-height);
+  z-index: -1; pointer-events: none; transform-origin: left top;
+  background-image:
+    radial-gradient(ellipse 63% 84% at 29% 15%, color-mix(in srgb, var(--lk-bloom) var(--lk-bloom-strength), transparent), transparent),
+    radial-gradient(ellipse 65% 90% at 81% -6%, color-mix(in srgb, var(--lk-bloom-side) var(--lk-bloom-strength), transparent), transparent);
+}
+[data-theme="light"] .lk-branch-glass {
+  --lk-lane-surface: var(--lk-card);
+  --lk-glass-rim: rgb(255 255 255 / 74%);
+  --lk-glass-density: 64%;
+  --lk-bloom-strength: 27%;
+}
+/* Derive two soft hues without changing the branch color on dots and links. */
+@supports (color: oklch(from red l c h)) {
+  .lk-branch-glass {
+    --lk-bloom: oklch(from var(--lk-branch) 62% 0.16 h);
+    --lk-bloom-side: oklch(from var(--lk-branch) 68% 0.14 calc(h + 38));
+  }
+  [data-theme="light"] .lk-branch-glass {
+    --lk-bloom: oklch(from var(--lk-branch) 79% 0.12 h);
+    --lk-bloom-side: oklch(from var(--lk-branch) 84% 0.115 calc(h + 38));
+  }
+}
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .lk-branch-glass {
+    background-color: color-mix(in srgb, var(--lk-lane-surface) var(--lk-glass-density), transparent);
+    -webkit-backdrop-filter: blur(16px) saturate(125%);
+    backdrop-filter: blur(16px) saturate(125%);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .lk-bloom { display: none; }
+  .lk-branch-glass {
+    background: var(--lk-lane-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
 .lk-card {
   /* Keep the header dot centered over the first grid column in every row. */
   --lk-body-inset: 6px;
   --lk-row-inset: 8px;
   --lk-rail-width: 18px;
   --lk-rail-x: calc(var(--lk-body-inset) + var(--lk-row-inset) + var(--lk-rail-width) / 2);
-  --lk-lane-surface: color-mix(in srgb, var(--lk-text) 3.5%, var(--lk-card));
-  position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0;
+  display: flex; flex: 1; flex-direction: column; min-height: 0;
   contain: layout paint style;
-  border: 1px solid color-mix(in srgb, var(--lk-text) 8%, transparent);
-  border-radius: 18px; overflow: hidden;
-  background: var(--lk-lane-surface);
+  border: 1px solid var(--lk-glass-rim);
+  border-radius: 18px;
   box-shadow: var(--lk-card-rest-shadow);
   transition: border-color 0.2s var(--lk-ease-out), box-shadow 0.2s var(--lk-ease-out), background-color 0.2s var(--lk-ease-out);
 }
@@ -213,25 +266,17 @@
 .lk-root[data-theme="dark"] .lk-card:not([data-current], [data-focused], [data-menu-target], [data-drop]):hover {
   border-color: var(--lk-border-strong);
 }
-/* The checked-out lane also has a stronger rail and an elevated paper-like surface. */
+/* Stronger rail, bloom and rim distinguish the checked-out branch. */
 .lk-card[data-current] {
   --lk-lane-surface: color-mix(in srgb, var(--lk-text) 5%, var(--lk-card));
+  --lk-bloom-strength: 23%;
   --lk-line-alpha: 0.78;
   border-color: color-mix(in srgb, var(--lk-branch) 38%, transparent);
   box-shadow: var(--lk-card-shadow), 0 0 0 1px color-mix(in srgb, var(--lk-branch) 12%, transparent);
 }
 
-/* Soft branch-tinted ambient wash falls from the top of every card; richer on the current one. */
 .lk-card-head {
   position: relative; flex-shrink: 0; padding: 14px 14px 14px calc(var(--lk-rail-x) - 4px); cursor: pointer;
-  background:
-    radial-gradient(120% 90% at 14% 0%, color-mix(in srgb, var(--lk-branch) 13%, transparent), transparent 68%),
-    linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 7%, transparent), transparent);
-}
-.lk-card[data-current] .lk-card-head {
-  background:
-    radial-gradient(130% 100% at 14% 0%, color-mix(in srgb, var(--lk-branch) 22%, transparent), transparent 72%),
-    linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 11%, transparent), transparent);
 }
 /* The branch line starts at the header dot and runs down into the commit rail. */
 .lk-card-head::before {
@@ -263,9 +308,9 @@
 .lk-card-actions .lk-branch-more[aria-expanded="true"] { background: var(--lk-hover); }
 .lk-card-meta {
   display: flex; align-items: center; flex-wrap: wrap; gap: 5px 6px; min-height: 20px; margin-top: 7px; padding-left: 16px;
-  color: var(--lk-sec); font-size: 12px;
+  color: color-mix(in srgb, var(--lk-sec) 68%, var(--lk-text)); font-size: 12px;
 }
-.lk-card-stat { display: inline-flex; gap: 8px; margin-left: auto; color: var(--lk-muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lk-card-stat { display: inline-flex; gap: 8px; margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lk-card-meta > .lk-card-stat:first-child { margin-left: 0; }
 
 .lk-card-body { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--lk-body-inset) 10px; }
@@ -307,14 +352,14 @@
 .lk-commit-msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lk-commit-meta, .lk-fork code { color: var(--lk-sec); font-size: 11px; font-family: var(--lk-mono); }
 .lk-commit-hash {
-  color: var(--lk-muted); font: 11px var(--lk-mono); letter-spacing: -0.01em; font-variant-numeric: tabular-nums;
-  opacity: 0.78; transition: color 0.15s, opacity 0.15s;
+  color: color-mix(in srgb, var(--lk-muted) 72%, var(--lk-sec)); font: 11px var(--lk-mono);
+  letter-spacing: -0.01em; font-variant-numeric: tabular-nums; transition: color 0.15s;
 }
-.lk-commit:hover .lk-commit-hash { color: var(--lk-sec); opacity: 1; }
+.lk-commit:hover .lk-commit-hash { color: var(--lk-sec); }
 /* One date heading per day; the branch line runs straight through it. */
 .lk-commit-day {
   display: grid; grid-template-columns: var(--lk-rail-width) minmax(0, 1fr); align-items: end; gap: 8px;
-  height: 30px; padding: 0 var(--lk-row-inset) 6px; color: var(--lk-muted); font-size: 11px; font-weight: 550;
+  height: 30px; padding: 0 var(--lk-row-inset) 6px; color: var(--lk-sec); font-size: 11px; font-weight: 550;
   letter-spacing: 0.01em; font-variant-numeric: tabular-nums;
 }
 .lk-commit-day .lk-rail { height: calc(100% + 6px); align-self: stretch; margin-bottom: -6px; }
@@ -376,10 +421,11 @@
   border-radius: 999px; background: var(--lk-chip); color: var(--lk-sec); font-size: 11px; font-weight: 550;
   font-variant-numeric: tabular-nums;
 }
-.lk-tag-ahead { background: color-mix(in srgb, var(--lk-branch) 14%, transparent); color: color-mix(in srgb, var(--lk-branch) 55%, var(--lk-text)); }
+:where(.lk-card-meta) .lk-tag { color: inherit; }
+.lk-tag-ahead { background: color-mix(in srgb, var(--lk-branch) 14%, transparent); color: color-mix(in srgb, var(--lk-branch) 42%, var(--lk-text)); }
 .lk-tag-current { background: color-mix(in srgb, var(--lk-accent) 16%, transparent); color: var(--lk-accent); }
-.lk-tag-warn { background: color-mix(in srgb, var(--lk-amber) 14%, transparent); color: var(--lk-amber); }
-.lk-tag-ok { background: color-mix(in srgb, var(--lk-green) 13%, transparent); color: var(--lk-green); }
+.lk-tag-warn { background: color-mix(in srgb, var(--lk-amber) 14%, transparent); color: color-mix(in srgb, var(--lk-amber) 58%, var(--lk-text)); }
+.lk-tag-ok { background: color-mix(in srgb, var(--lk-green) 13%, transparent); color: color-mix(in srgb, var(--lk-green) 58%, var(--lk-text)); }
 
 .lk-icon-button, .lk-chip-button {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 26px;
@@ -666,7 +712,7 @@ button.lk-seg:hover, .lk-seg[data-open] { background: var(--lk-seg-hover); }
 }
 .lk-round[data-action="push"]::after { white-space: pre-line; max-width: min(320px, 44vw); }
 
-/* ── light: cards are warm paper sheets on a softly recessed desk ── */
+/* ── light: translucent surfaces with a fine highlight along the rim ── */
 .lk-root[data-theme="light"] .lk-capsule {
   background: color-mix(in srgb, #ffffff 88%, var(--lk-bg));
   border-color: color-mix(in srgb, var(--lk-text) 9%, transparent);
@@ -676,25 +722,11 @@ button.lk-seg:hover, .lk-seg[data-open] { background: var(--lk-seg-hover); }
   background: color-mix(in srgb, var(--lk-branch) 9%, #ffffff);
   border-color: color-mix(in srgb, var(--lk-branch) 36%, transparent);
 }
-.lk-root[data-theme="light"] .lk-card {
-  --lk-lane-surface: var(--lk-card);
-  border-color: color-mix(in srgb, var(--lk-text) 8%, transparent);
-  box-shadow: var(--lk-card-rest-shadow);
-}
 .lk-root[data-theme="light"] .lk-card[data-current] {
   --lk-lane-surface: #ffffff;
+  --lk-bloom-strength: 33%;
   border-color: color-mix(in srgb, var(--lk-branch) 40%, transparent);
   box-shadow: var(--lk-card-shadow), 0 14px 32px -18px color-mix(in srgb, var(--lk-branch) 34%, transparent);
-}
-.lk-root[data-theme="light"] .lk-card-head {
-  background:
-    radial-gradient(120% 90% at 14% 0%, color-mix(in srgb, var(--lk-branch) 10%, transparent), transparent 68%),
-    linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 5%, transparent), transparent);
-}
-.lk-root[data-theme="light"] .lk-card[data-current] .lk-card-head {
-  background:
-    radial-gradient(130% 100% at 14% 0%, color-mix(in srgb, var(--lk-branch) 16%, transparent), transparent 72%),
-    linear-gradient(to bottom, color-mix(in srgb, var(--lk-branch) 8%, transparent), transparent);
 }
 .lk-root[data-theme="light"] .lk-working {
   background: color-mix(in srgb, var(--lk-amber) 7%, #fffdf8);
@@ -720,9 +752,7 @@ button.lk-seg:hover, .lk-seg[data-open] { background: var(--lk-seg-hover); }
     var(--lk-branch) 82%, color-mix(in srgb, var(--lk-branch) 35%, #fff) 96%, transparent 100%);
 }
 .lk-card[data-surge] .lk-surge::before { animation: lk-surge 1100ms cubic-bezier(0.45, 0, 0.2, 1) both; }
-.lk-card[data-surge] .lk-card-head { animation: lk-head-flare 1400ms var(--lk-ease-out); }
 .lk-card[data-surge] .lk-card-branch .lk-dot { animation: lk-dot-pop 520ms var(--lk-ease-out); }
 .lk-card[data-surge] .lk-commit[data-head] .lk-rail i { animation: lk-dot-pop 520ms 120ms var(--lk-ease-out); }
 @keyframes lk-surge { to { transform: translateY(250%); } }
-@keyframes lk-head-flare { from { background-color: color-mix(in srgb, var(--lk-branch) 22%, transparent); } }
 @keyframes lk-dot-pop { 40% { transform: scale(1.6); } }

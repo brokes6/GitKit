@@ -4,6 +4,16 @@ import nativeTranslations from "./i18n-native.json" with { type: "json" };
 export type Language = "zh-CN" | "en";
 
 const EN: Record<string, string> = {
+  // macOS menu bar
+  "显示 GitKit": "Show GitKit",
+  "打开项目…": "Open Project…",
+  "检查项目更新": "Check for Project Updates",
+  "项目检查已暂停": "Project Check Paused",
+  "正在检查项目 {0}/{1}": "Checking Project {0} of {1}",
+  "MCP 服务…": "MCP Server…",
+  "设置…": "Settings…",
+  "退出 GitKit": "Quit GitKit",
+  "请先关闭当前对话框": "Close the current dialog first.",
   // AI / MCP
   "本机连接": "Local connection",
   "成功": "Succeeded",
@@ -44,6 +54,20 @@ const EN: Record<string, string> = {
   "最近调用 · {0} · {1} · {2} · {3}": "Last call · {0} · {1} · {2} · {3}",
   "MCP 服务": "MCP server",
   // CLI instance settings
+  "更新仓库地址": "Update remote URLs",
+  "更新检查失败项目的 GitLab 地址": "Update GitLab URLs for failed projects",
+  "地址已更新，重新检查项目": "URLs updated. Check projects again",
+  "从已打开的项目中选择旧地址。只更新仓库远端，保留当前实例和账号。": "Choose a previous address from your open projects. Only Git remotes will change. Your instances and accounts will stay linked.",
+  "目标 GitLab 实例": "Destination GitLab instance",
+  "请选择实例": "Select an instance",
+  "仓库原地址": "Previous server",
+  "请选择原地址": "Select a previous server",
+  "没有找到可迁移到此实例的其他远端。": "No other remotes can be moved to this instance.",
+  "预览仓库变更": "Preview changes",
+  "目标实例已解除关联": "The destination instance has been unlinked",
+  "没有找到匹配的仓库，未修改任何地址。": "No matching repositories found. No URLs changed.",
+  "仅保留已通过的 {0} 个仓库": "Keep only verified repositories ({0})",
+  "自动备份原地址。迁移和回滚都不会更改已连接的实例。": "Original URLs are backed up automatically. Updating or restoring them keeps your linked instances unchanged.",
   "共享远程配置的工作树 {0}": "Worktree sharing these remotes: {0}",
   "成功 {0} 个，失败 {1} 个": "{0} succeeded, {1} failed",
   "读取验证通过": "Read access verified",

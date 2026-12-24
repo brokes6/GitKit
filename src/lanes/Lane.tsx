@@ -55,9 +55,10 @@ export const Lane = memo(function Lane({ model, view, slot, index, focused, curr
         laneIndex={handlers.laneIndex} current={current} onPick={pick} />
     </div>
     <div className="lk-deck">
-      <article className="lk-card" data-lane-card={view.id} data-branch={view.id}
+      <article className="lk-card lk-branch-glass" data-lane-card={view.id} data-branch={view.id}
         data-focused={focused || undefined} data-current={isCurrent || undefined} style={style}
         onPointerEnter={() => handlers.onHover(view.id)} onPointerLeave={() => handlers.onHover(null)}>
+        <span className="lk-bloom" aria-hidden="true" />
         <CardHeader view={view} slotKey={slot.key} current={current} upstream={upstream} request={request}
           sequential={model.longLived.length >= 2} requestDrag={requestDrag}
           hasMoreActions={hasMoreActions} menuOpen={menuOpen} handlers={handlers} />

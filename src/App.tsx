@@ -1,6 +1,6 @@
 import { AiSettings } from "./AiSettings";
 import { SettingsGroup, SettingsHeader, SettingsRow } from "./SettingsParts";
-import { MigrationPreview, type Migration } from "./MigrationPreview";
+import { MigrationPreview, RepositoryUpdate, type Migration } from "./MigrationPreview";
 import { backups } from "./migration";
 import { InstanceCard, InstanceFields } from "./InstanceCard";
 import { connectionMessage, instanceName, networkHint, readProfile, saveProfile, type AccountCheck, type InstanceProfile, type Provider } from "./instanceConnection";
@@ -74,6 +74,7 @@ import "./styles/diff.css";
 import { DialogPresence, useDialogPresence } from "./DialogPresence";
 import { Skeleton, CodeSkeleton } from "./Skeleton";
 import { useAppForeground } from "./useAppForeground";
+import { useStatusMenu } from "./useStatusMenu";
 import { type GithubInboxAccount, MergeRequestPopover, MergeRequestDetail } from "./MergeRequests";
 import type { MrSummary } from "./mergeRequestTypes";
 import { useMergeRequests } from "./useMergeRequests";
@@ -4013,8 +4014,18 @@ function connectGithubAccount(url: string, login: string, id?: string) {
   return accountId;
 }
 
+function RepositoryUpdateDialog({ targets, paths, onClose, onChanged }: {
+  targets: string[]; paths: string[]; onClose: () => void; onChanged: () => void;
+}) {
+  const [writing, setWriting] = useState(false);
+  return <SettingsFormDialog title={tx("更新仓库地址")} Icon={Cloud} width={620} onClose={() => { if (!writing) onClose(); }}>
+    <RepositoryUpdate targets={targets} paths={paths} onBusy={setWriting} onClose={onClose} onChanged={onChanged} />
+  </SettingsFormDialog>;
+}
+
 function IntegrationSettings({ provider, paths = [] }: { provider: Provider; paths?: string[] }) {
   const [migration, setMigration] = useState<Migration | null>(null);
+  const [updateTarget, setUpdateTarget] = useState("");
   const [writing, setWriting] = useState(false);
   const [last, setLast] = useState(() => provider === "GitLab" ? backups()[0] : undefined);
   const [address, setAddress] = useState("");
@@ -4061,6 +4072,7 @@ function IntegrationSettings({ provider, paths = [] }: { provider: Provider; pat
       accounts={accounts.filter(a => a.url === url)}
       onConnect={account => setEditing({ url, account, fixed: !account || !!account.login })}
       onMigrate={github ? undefined : () => setEditing({ url: "", fixed: false, source: url, profile: readProfile(provider, url) })}
+      onUpdateRemotes={github ? undefined : () => setUpdateTarget(url)}
       onEdit={() => { setAddress(url); setDetails({ url, value: readProfile(provider, url) }); }}
       onDisconnect={account => disconnect(url, account)} />)}
     {!github && instances.length > 1 && <div className="gk-settings-sheet"><SettingsRow label={tx("收件箱和通知")}>
@@ -4073,6 +4085,8 @@ function IntegrationSettings({ provider, paths = [] }: { provider: Provider; pat
         {instances.map(url => <option key={url} value={url}>{instanceName(provider, url)}</option>)}
       </select>
     </SettingsRow></div>}
+    <DialogPresence>{updateTarget ? <RepositoryUpdateDialog targets={[updateTarget]} paths={paths}
+      onClose={() => setUpdateTarget("")} onChanged={() => setLast(backups()[0])} /> : null}</DialogPresence>
     <DialogPresence>{migration ? <SettingsFormDialog title={migration.undo ? tx("回滚迁移") : tx("迁移 GitLab 实例")}
       Icon={Cloud} width={620} onClose={() => { if (!writing) setMigration(null); }}>
       <MigrationPreview migration={migration} paths={paths} onBusy={setWriting} onClose={() => setMigration(null)}
@@ -4145,7 +4159,9 @@ function BackgroundAppearance() {
       <div className="gk-background-preview" data-theme={t.isDark ? "dark" : "light"} style={lanesTokens(t)} aria-hidden="true">
         <WorkspaceBackground preview={bg} />
         <div className="gk-background-lanes">{["feature/workspace", "main"].map(branch =>
-          <div key={branch}><strong>{branch}</strong><i /><i /></div>)}</div>
+          <div key={branch} className="lk-branch-glass" style={{ "--lk-branch": branchColor(branch) } as React.CSSProperties}>
+            <span className="lk-bloom" /><strong>{branch}</strong><i /><i />
+          </div>)}</div>
         <div className="gk-background-dock"><span>GitKit</span><span>main</span><b>{tx("新建分支")}</b></div>
       </div>
       {pattern !== "plain" && <>
@@ -4649,7 +4665,7 @@ function SettingsDialog({ identities, setIdentities, defaultId, setDefaultId,
   reviewTone: ReviewTone; onReviewTone: (tone: ReviewTone) => void;
   /** The open repository, for per-project lane settings (its trunk). */
   lanesProject?: LanesSettingsProject;
-  initialSection?: "identity" | "github" | "gitlab" | "lanes";
+  initialSection?: "identity" | "github" | "gitlab" | "lanes" | "ai";
   onClose: () => void;
 }) {
   const t = useTheme();
@@ -4798,8 +4814,9 @@ interface UpdateRow {
 /** Branches a plain fast-forward can bring in — diverged ones need a real merge. */
 const ffable = (r: UpdateRow) => r.behind.filter((b) => b.ahead === 0 && !(b.current && r.dirty));
 
-function UpdatesDialog({ rows, busy, onPull, onClose }: {
+function UpdatesDialog({ rows, busy, onPull, onClose, onRecheck, instances }: {
   rows: UpdateRow[]; busy: boolean;
+  instances: string[]; onRecheck: () => void;
   onPull: (ids: string[]) => void; onClose: () => void;
 }) {
   const t = useTheme();
@@ -4813,6 +4830,9 @@ function UpdatesDialog({ rows, busy, onPull, onClose }: {
   const finished = rows.some((r) => r.state === "done" || r.state === "failed");
   const total = rows.reduce((n, r) => n + (r.error ? 0 : r.behind.reduce((m, b) => m + b.behind, 0)), 0);
   const pending = rows.filter((r) => !r.error && r.behind.length).length;
+  const failed = rows.filter(row => row.error);
+  const [updating, setUpdating] = useState(false);
+  const [updated, setUpdated] = useState(false);
 
   return (
     <Modal title={pending ? tx("远程有新的提交") : rows.some((r) => r.error) ? tx("部分项目检查失败") : tx("操作已完成")} Icon={DownloadCloud} onClose={busy ? () => {} : onClose} width={560}
@@ -4835,10 +4855,16 @@ function UpdatesDialog({ rows, busy, onPull, onClose }: {
         </>
       }>
       <div className="text-xs" style={{ color: t.textSec }}>
-        {pending || rows.some((r) => r.error) ? <>
-          {tf("{0} 个项目有更新，共 {1} 个提交", pending, total)}{rows.some((r) => r.error) ? tf("；{0} 个项目检查失败", rows.filter((r) => r.error).length) : ""}{tx("。拉取只做快进，不会产生合并提交。")}
+        {pending || failed.length ? <>
+          {tf("{0} 个项目有更新，共 {1} 个提交", pending, total)}{failed.length ? tf("；{0} 个项目检查失败", failed.length) : ""}{tx("。拉取只做快进，不会产生合并提交。")}
         </> : tx("所有项目都已是最新")}
+        {failed.length > 0 && instances.length > 0 && <button type="button" className="block mt-2 font-semibold"
+          style={{ color: t.accent }} disabled={busy} onClick={() => updated ? onRecheck() : setUpdating(true)}>
+          {updated ? tx("地址已更新，重新检查项目") : tx("更新检查失败项目的 GitLab 地址")}
+        </button>}
       </div>
+      <DialogPresence>{updating ? <RepositoryUpdateDialog targets={instances} paths={failed.map(row => row.path)}
+        onClose={() => setUpdating(false)} onChanged={() => setUpdated(true)} /> : null}</DialogPresence>
 
       <div className="flex flex-col gap-1.5">
         {rows.map((r) => {
@@ -5072,7 +5098,7 @@ export default function App() {
 
   // ── settings + committer identities (persisted) ──
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<"identity" | "github" | "gitlab" | "lanes">("identity");
+  const [settingsSection, setSettingsSection] = useState<"identity" | "github" | "gitlab" | "lanes" | "ai">("identity");
   const openIdentitySettings = () => { setSettingsSection("identity"); setSettingsOpen(true); };
   const [identities, setIdentities] = useState<Identity[]>(loadIdentities);
   const [defaultIdentityId, setDefaultIdentityId] = useState<string>(loadDefaultIdentityId);
@@ -7441,6 +7467,35 @@ export default function App() {
     }
   };
 
+  useStatusMenu(language, {
+    hasProjects: projects.some(project => project.initialized !== false),
+    busy: !!gitBusy || !!busyLabel || pullBusy,
+    progress: checkProgress,
+  }, action => {
+    // The native menu has already restored the window. Never replace a draft
+    // or stack another dialog over the one the user left open.
+    if (settingsOpen && action === "settings") return;
+    if (document.querySelector('[role="dialog"]')) {
+      toast(tx("请先关闭当前对话框"));
+      return;
+    }
+    switch (action) {
+      case "open":
+        if (!gitBusyRef.current && !busyLabel && !pullBusy) void handleOpenNew();
+        break;
+      case "check":
+        if (!checkBusy) void runUpdateCheck();
+        break;
+      case "mcp":
+        setSettingsSection("ai");
+        setSettingsOpen(true);
+        break;
+      case "settings":
+        openIdentitySettings();
+        break;
+    }
+  });
+
   // Called by CloneDialog once the clone lands: open the fresh repo as a project.
   const handleCloneDone = async (clonedPath: string) => {
     setCloneOpen(false);
@@ -7940,7 +7995,8 @@ export default function App() {
         )}
 
         <DialogPresence>{updateRows ? (
-          <UpdatesDialog rows={updateRows} busy={pullBusy}
+          <UpdatesDialog rows={updateRows} busy={pullBusy} instances={glabInstances}
+            onRecheck={() => { setUpdateRows(null); void runUpdateCheck(); }}
             onPull={doPullUpdates} onClose={() => setUpdateRows(null)} />
         ) : null}</DialogPresence>
 

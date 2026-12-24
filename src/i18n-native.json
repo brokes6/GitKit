@@ -4,6 +4,8 @@
   "无法安全写入 Git 配置，请检查权限或锁文件": "Could not safely write Git configuration. Check permissions and lock files.",
   "无法读取仓库远程配置": "Could not read repository remotes",
   "无法读取新仓库，请检查路径、权限或 SSH 主机信任": "Cannot read the new repository. Check its path, permissions and SSH host trust.",
+  "SSH 主机指纹验证失败，请与管理员核对新主机指纹后重试。": "SSH host key verification failed. Confirm the new host fingerprint with your administrator before retrying.",
+  "SSH 身份验证失败，请检查新主机是否使用正确的密钥。": "SSH authentication failed. Check which key is configured for the new host.",
   "远程地址含凭据或特殊参数，请手动检查": "Remote URL includes credentials or special parameters. Review it manually.",
   "远程配置已改变，请重新检查": "Remote configuration changed. Check again.",
   "证书验证失败，请检查证书信任设置。": "Certificate verification failed. Check certificate trust settings.",
