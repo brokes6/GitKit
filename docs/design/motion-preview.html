@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GitKit · 交互对比</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --ink: #f1f1f2; --dim: #adaeb5; --line: #38383d; --mint: #65d6c3;
+    --ease: cubic-bezier(.22,.8,.24,1);
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #101012; color: var(--ink); font-variant-numeric: tabular-nums;
+  }
+  * { box-sizing: border-box }
+  body { max-width: 996px; margin: auto; padding: 5vh 28px 30px }
+  ::selection { background: #276158; color: white }
+  h1,h2,p,h3 { margin: 0 }
+  h1 { font-size: 19px; font-weight: 600; letter-spacing: -.02em }
+  h1 span { color: var(--dim); margin-left: 12px; font-size: 14px; font-weight: 450 }
+  h2 { font-size: clamp(21px,3.4vw,28px); letter-spacing: -.025em; line-height: 1.35 }
+  p,footer,small { color: var(--dim) }
+  p { margin-top: 7px }
+  button { font: inherit; color: inherit; background: none; border: none; padding: 0; cursor: pointer }
+  button:focus-visible,input:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px }
+  button:enabled:hover { background-color: #ffffff0d }
+  button:disabled { opacity: .4; cursor: default }
+  header,nav,footer,.bar,.choice,.row,.title,.file,.files h3,.meta { display: flex; align-items: center }
+  header,footer,.bar,.files h3 { justify-content: space-between; gap: 12px; flex-wrap: wrap }
+  nav { gap: 6px }
+  nav button { padding: 8px 13px; border-radius: 8px; color: var(--dim); font-size: 13px }
+  nav button[aria-pressed=true] { background: #262729; color: var(--ink) }
+  header { border-bottom: 1px solid var(--line); padding-bottom: 18px }
+  .intro { padding: 32px 0 23px; min-height: 134px }
+  .bar { margin-bottom: 15px; font-size: 13px }
+  .choice { display: grid; grid-template-columns: repeat(2, 1fr); position: relative; padding: 4px; background: #212124; border-radius: 11px; isolation: isolate }
+  .choice:before { content: ""; position: absolute; inset: 4px auto 4px 4px; width: calc(50% - 4px);
+    border-radius: 8px; background: #414246; z-index: -1; transition: transform 160ms var(--ease) }
+  .choice:has(button:last-child[aria-pressed=true]):before { transform: translateX(100%) }
+  body:has(.speed input:checked) .choice:before { transition-duration: 640ms }
+  .before .choice:before { transition: none }
+  .choice button { flex: 1; padding: 6px 14px; white-space: nowrap; color: var(--dim); border-radius: 8px }
+  .choice button[aria-pressed=true] { color: white }
+  label { color: var(--dim); display: flex; align-items: center; gap: 5px; cursor: pointer }
+  input { accent-color: var(--mint) }
+  main { padding: 24px; background: #18181b; border-radius: 16px; min-height: 366px }
+  .stage { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px; position: relative }
+  .lane,.preview,.files { min-width: 0; background: #222225; padding: 18px 12px; border-radius: 14px }
+  .lane { box-shadow: inset 0 1px 0 #ffffff12; min-height: 316px; position: relative }
+  .title { padding: 0 9px; gap: 10px; font-weight: 600 }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--branch); flex: none }
+  .title small { margin-left: auto; font-weight: 400 }
+  .lane > small { display: block; margin: 20px 0 6px 28px }
+  .row { width: 100%; gap: 9px; padding: 0 9px; border-radius: 8px; text-align: left; font-size: 13px; height: 42px }
+  .row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1 }
+  .row i { width: 9px; height: 9px; border: 1.5px solid var(--branch); border-radius: 50%; position: relative }
+  .row:not(:last-child) i:after { content: ""; position: absolute; height: 33px; width: 1px; top: 8px; left: 3px; background: var(--branch); opacity: .5 }
+  .row[aria-expanded=true] { background-color: color-mix(in srgb,var(--branch) 14%,transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--branch) 43%,transparent) }
+  .row[aria-expanded=true] i { background: var(--branch) }
+  code { color: var(--dim); font: 12px ui-monospace,Menlo,monospace }
+  .preview { padding: 20px; align-self: start; margin-top: 38px; background: #2a2a2d; box-shadow: 0 14px 28px -12px #0009 }
+  .preview[hidden] { display: none }
+  .preview h3 { font-size: 16px; padding-right: 20px; overflow-wrap: anywhere }
+  .preview button { float: right; padding: 5px; display: grid; place-items: center; border-radius: 6px }
+  .meta { gap: 10px; margin-top: 10px; font-size: 12px; color: var(--dim) }
+  .meta code { margin-left: auto }
+  .avatar { background: #335354; color: #bcf5ee; padding: 2px; font-size: 10px; width: 22px; line-height: 18px; border-radius: 50%; text-align: center }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 10px 18px; border-top: 1px solid #ffffff20; margin: 16px 0 0; padding-top: 15px; font-size: 13px }
+  dt { color: var(--dim) } dd { margin: 0; overflow-wrap: anywhere }
+  .before .stage .lane,.before .preview { grid-area: 1 / 1; align-self: start }
+  .before .preview { margin: 0 3px; z-index: 1 }
+  .switcher { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; font-size: 13px }
+  .switcher .choice { background: #101012 }
+  .switcher small { margin-left: auto }
+  .track { display: flex; gap: 12px; overflow: hidden }
+  .track .lane { flex: 1 1 0; min-height: 268px; overflow: hidden }
+  .track .lane > * { white-space: nowrap }
+  .track .row { cursor: default }
+  .track .row code { display: none }
+  .files { padding: 14px 18px; min-height: 316px }
+  .files h3 { font-size: 14px; padding: 4px 6px 12px }
+  .files h3 button { color: var(--mint); font-weight: 450; font-size: 12px; padding: 5px }
+  .count { color: var(--dim); display: inline-block; margin-left: 7px }
+  .file { width: 100%; padding: 10px 7px; font-size: 13px; gap: 10px; border-radius: 8px; text-align: left }
+  .file code { color: #f2bb69 } .file span { overflow-wrap: anywhere } .file svg { margin-left: auto; flex: none }
+  .files p { font-size: 13px; margin: 12px 6px }
+  .note { margin: 18px 2px 24px; color: var(--ink); font-size: 13px; line-height: 1.8 }
+  footer { font-size: 12px; border-top: 1px solid var(--line); padding-top: 16px }
+  a { color: var(--mint); text-underline-offset: 3px }
+  @media(max-width:720px) {
+    body { padding: 18px 14px } header { gap: 16px } .intro { min-height: 0; padding: 22px 0 }
+    nav { width: 100%; justify-content: space-between } nav button { padding: 8px }
+    main { padding: 10px } .stage { grid-template-columns: 1fr; gap: 10px }
+    .lane,.files { min-height: 0 } .preview { margin: 0 } .before .preview { width: calc(100% - 6px) }
+    .track .lane:first-child,.track .lane:nth-child(3) { display: none }
+    .track .lane { min-height: 280px } .switcher small { margin-left: 0 }
+    .choice button { padding: 6px 10px }
+  }
+  @media(prefers-reduced-motion:reduce) { .choice:before { transition: none } .speed { display:none } }
+</style>
+<header>
+  <h1>GitKit<span>交互对比</span></h1>
+  <nav aria-label="场景"><button>提交预览</button><button>更换分支</button><button>暂存文件</button></nav>
+</header>
+<section class="intro"><h2></h2><p></p></section>
+<div class="bar">
+  <div class="choice" role="group" aria-label="对比版本"><button>现状示意</button><button>建议方案</button></div>
+  <label class="speed"><input type="checkbox">四倍慢放</label>
+</div>
+<main aria-label="可操作的示例"></main>
+<p class="note" aria-live="polite"></p>
+<footer><span>离线演示，使用示例数据。所有操作仅在本页生效。</span><a target="_blank" rel="noopener noreferrer">参考组件</a></footer>
+<script>
+  const $ = selector => document.querySelector(selector);
+  const main = $('main');
+  const scenarios = [
+    ['连续查看提交，保留下一行', '依次点选前两条提交，对比预览的位置。建议方案也支持按 ↑ ↓ 连续查看，按 Esc 收起。',
+      '预览从选中行下方打开。第一条的预览会挡住后面的提交，可先关闭再点下一条。',
+      '宽窗口把预览放在列表旁，窄窗口放在列表下方。连续切换时保留面板，内容用 120 ms 淡换。', 'transition-panel'],
+    ['更换一栏，其他分支留在原位', '切换 main 和 auth/tokens，观察中间一栏。这里只改变展示的分支，当前工作分支保持不变。',
+      '新卡片展开，旧卡片从末尾收起。打开慢放可以观察相邻列的位置变化。',
+      '保留这一栏的宽度，卡片内容用 160 ms 淡入。切换时立即移除旧控件，避免键盘误入。', 'animated-background'],
+    ['暂存之后，确认文件去了哪里', '点文件行暂存或取消暂存，再试试批量操作。这里模拟 Git 已成功返回后的状态。',
+      '文件和分组数量直接更新，连续操作时需要重新查找目标文件。',
+      '单次操作短暂标出目标行，数字只更新一次。批量操作仅提示数量，避免每个文件各自动画。', 'sliding-number']
+  ];
+  const history = {
+    'feature/branch-lanes': ['#e284ae', ['lanes: base strip','ee52080','Sam Ortiz'],['lanes: branch tree','99b94a8','Lin Qiao'],['lanes: capsule switcher','45208c0','Mei Tan'],['lanes: lane layout','f087cc0','Sam Ortiz'],['lanes: stack model','9bef0f0','Lin Qiao']],
+    'fix/scroll': ['#80a7fa',['fix: keep active file in view'],['fix: scroll restoration'],['fix: virtualize long diffs']],
+    main: ['#5cd1c4',['Merge fix/scroll'],['Bump dependencies'],['Fix diff wrapping'],['Speed up history paging']],
+    'auth/tokens': ['#e4b15f',['auth: handle expired tokens'],['auth: sign-in screen'],['auth: keychain bridge'],['auth: token storage']]
+  };
+  const current = 'feature/branch-lanes';
+  const files = ['LanesWorkspace.tsx','lanes.css','laneLayout.ts','lanes.md'];
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let scene = 0, proposed = true, selected = 0, branch = 'main', staged = new Set([2]);
+  const icon = d => '<svg width="16" height="16" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="'+d+'"/></svg>';
+  function animate(node, frames, duration, delay = 0) {
+    if (reduced.matches) return;
+    const speed = $('.speed input').checked ? 4 : 1;
+    node.getAnimations().forEach(a => a.cancel());
+    node.animate(frames, {duration:duration*speed, delay:delay*speed, fill:'backwards', easing:'cubic-bezier(.22,.8,.24,1)'});
+  }
+  function bindChoice(selector, index, change) {
+    const options = [...$(selector).querySelectorAll('button')];
+    options.forEach((button,i) => {
+      button.setAttribute('aria-pressed',i===index);
+      button.onclick = () => { if (index!==i) change(i) };
+    });
+  }
+  function lane(name, interactive = false) {
+    const [color,...rows] = history[name];
+    const tag = interactive ? 'button' : 'div';
+    return '<div class="lane" style="--branch:'+color+'"><div class="title"><i class="dot"></i>'+name+'</div><small>'+rows.length+' 个提交</small>'+
+      rows.map(([title,hash])=>'<'+tag+' class="row"><i></i><span>'+title+'</span><code>'+(hash||'')+'</code></'+tag+'>').join('')+'</div>';
+  }
+  function commits() {
+    main.innerHTML = '<div class="stage">'+lane(current,true)+'<section class="preview" aria-label="提交预览" id="peek"><button aria-label="关闭预览">'+icon('M4 4l8 8M4 12l8-8')+'</button><div aria-live="polite"></div></section></div>';
+    const rows = [...main.querySelectorAll('.row')], peek = $('#peek'), content = $('#peek div');
+    function show(index, keyboard = false) {
+      const wasOpen = selected >= 0;
+      selected = index;
+      rows.forEach((row,i)=>row.setAttribute('aria-expanded',i===index));
+      peek.hidden = index < 0;
+      if (peek.hidden) return;
+      const [title,hash,author] = history[current][index+1];
+      content.innerHTML = '<h3>'+title+'</h3><div class="meta"><span class="avatar">'+author.split(' ').map(n=>n[0]).join('')+'</span>'+author+'<code>'+hash+'</code></div><dl><dt>分支</dt><dd>'+current+'</dd><dt>上游</dt><dd>origin/'+current+'</dd><dt>基于分支</dt><dd>main</dd></dl>';
+      if (!proposed) {
+        const row = rows[index], above = row.offsetTop - peek.offsetHeight - 6;
+        peek.style.marginTop = (above >= 0 ? above : row.offsetTop + row.offsetHeight + 6) + 'px';
+      }
+      peek.getAnimations().forEach(a=>a.cancel());
+      if (proposed && wasOpen) animate(content,[{opacity:.24},{opacity:1}],120);
+      else if (proposed || !keyboard) animate(peek,[{opacity:0,transform:'translateY(-3px)'},{opacity:1,transform:'none'}],150,keyboard ? 0 : 140);
+    }
+    function close() { rows[selected]?.focus(); show(-1) }
+    $('#peek button').onclick = close;
+    rows.forEach((row,i)=>{
+      row.setAttribute('aria-controls','peek');
+      row.onclick = event=>show(selected === i ? -1 : i,event.detail===0);
+      row.onkeydown = event=>{
+        if (!proposed || !['ArrowUp','ArrowDown'].includes(event.key)) return;
+        event.preventDefault();
+        const next = Math.max(0,Math.min(rows.length-1,i+(event.key==='ArrowUp'?-1:1)));
+        rows[next].focus(); show(next,true);
+      };
+    });
+    main.onkeydown = event=>{ if(event.key==='Escape' && selected>=0) close() };
+    show(selected);
+  }
+  function branches(previous) {
+    const choices = ['main','auth/tokens'];
+    if (!previous) main.innerHTML = '<div class="switcher"><div class="choice" role="group" aria-label="展示分支"><button>main</button><button>auth/tokens</button></div><small>当前工作分支 · '+current+'</small></div><div class="track"></div>';
+    bindChoice('.switcher .choice',choices.indexOf(branch),i=>{ const from=branch; branch=choices[i]; branches(from) });
+    const track = $('.track');
+    track.innerHTML = lane(current)+lane(branch)+lane('fix/scroll');
+    const target = track.children[1];
+    if (proposed) {
+      animate(target,[{opacity:.25,transform:'translateY(4px)'},{opacity:1,transform:'none'}],160);
+    } else if (!reduced.matches) {
+      track.insertAdjacentHTML('beforeend',lane(previous || choices[1-choices.indexOf(branch)]));
+      const old = track.lastElementChild;
+      old.inert = true;
+      const collapsed = {flexGrow:.001,paddingInline:'0px',opacity:0};
+      const full = {flexGrow:1,paddingInline:'12px',opacity:1};
+      animate(target,[collapsed,full],460);
+      animate(old,[full,collapsed],460);
+      old.getAnimations()[0].onfinish = ()=>old.remove();
+    }
+  }
+  function workspace(changed = [], dest = null, batch = false) {
+    main.innerHTML = '<div class="stage"></div>';
+    for (const isStaged of [false,true]) {
+      const indices = files.map((_,i)=>i).filter(i=>staged.has(i)===isStaged);
+      const name = isStaged ? '已暂存' : '未暂存', action = isStaged ? '取消暂存' : '暂存';
+      const group = document.createElement('section');
+      group.className = 'files';
+      group.innerHTML = '<h3><span>'+name+'<span class="count">'+indices.length+'</span></span><button>全部'+action+'</button></h3>';
+      const move = (ids, allFiles = false)=>{
+        ids.forEach(id=>isStaged ? staged.delete(id) : staged.add(id));
+        workspace(ids,!isStaged,allFiles);
+        const focus = allFiles ? $('.files h3 button:enabled') : $('#f'+ids[0]);
+        focus?.focus({preventScroll:true});
+      };
+      const all = group.querySelector('button');
+      all.disabled = !indices.length;
+      all.onclick = ()=>move(indices,true);
+      if (!indices.length) group.insertAdjacentHTML('beforeend','<p>没有'+name+'的文件</p>');
+      for (const i of indices) {
+        const row = document.createElement('button');
+        row.className = 'file'; row.id = 'f'+i; row.setAttribute('aria-label',action+' '+files[i]);
+        row.innerHTML = '<code>'+['M','M','A','A'][i]+'</code><span>'+files[i]+'</span>'+icon(isStaged?'M3 8h10':'M3 8h10M8 3v10');
+        row.onclick = ()=>move([i]); group.append(row);
+      }
+      $('.stage').append(group);
+      if (proposed && changed.length) {
+        animate(group.querySelector('.count'),[{opacity:.25,transform:'translateY('+(dest===isStaged?5:-5)+'px)',color:'#65d6c3'},{opacity:1,transform:'none'}],160);
+        if (!batch && dest===isStaged) animate($('#f'+changed[0]),[{background:'#28574e'},{background:'transparent'}],540);
+      }
+    }
+  }
+  function render() {
+    const [title,hint,before,after,source] = scenarios[scene];
+    $('h2').textContent = title; $('.intro p').textContent = hint; $('.note').textContent = proposed ? after : before;
+    $('footer a').href = 'https://github.com/ibelick/motion-primitives/blob/main/components/core/'+source+'.tsx';
+    $('footer a').textContent = source.split('-').map(s=>s[0].toUpperCase()+s.slice(1)).join(' ');
+    bindChoice('nav',scene,i=>{ scene=i; render() });
+    bindChoice('.bar .choice',Number(proposed),i=>{ proposed=!!i; render() });
+    main.classList.toggle('before',!proposed);
+    main.onkeydown = null;
+    if(scene===0) commits();
+    if(scene===1) branches();
+    if(scene===2) workspace();
+  }
+  reduced.addEventListener('change',render);
+  render();
+</script>
+</html>

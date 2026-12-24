@@ -88,6 +88,7 @@ export interface LanesWorkspaceProps {
   onFetch?: () => void;
   onPull?: () => void;
   pushHint?: string;
+  pushSucceeded?: boolean;
   onInspectPush?: () => void;
   onPush?: () => void;
   /** Toggle the changes drawer; with a path, open it (if needed) on that file. */

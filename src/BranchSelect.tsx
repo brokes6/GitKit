@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 import type { ThemeColors } from "./App";
 import { tx } from "./i18n";
+import { useChoiceHighlight } from "./useChoiceHighlight";
 
 interface BranchSelectProps extends Pick<AriaAttributes, "aria-label" | "aria-labelledby" | "aria-describedby" | "aria-invalid"> {
   theme: ThemeColors;
@@ -40,6 +41,7 @@ export function BranchSelect({ theme, value, options, preferredOptions, onChange
   const rowCount = rows.length;
   const fullHeight = Math.min(268, (options.length + Number(otherOptions.length > 0)) * 35 + 10);
   const activeIndex = Math.max(0, rows.indexOf(highlight));
+  const highlightFill = useChoiceHighlight("vertical");
   const label = (name: string) => name ? labelFor?.(name) ?? name : placeholder;
   const rowLabel = (name: string | null) => name === null ? tx("其他分支") : label(name);
 
@@ -181,6 +183,7 @@ export function BranchSelect({ theme, value, options, preferredOptions, onChange
           aria-expanded={name === null ? showOtherOptions : undefined} className="gk-branch-option"
           onPointerMove={event => { if (event.pointerType === "mouse" && index !== activeIndex) { revealHighlight.current = false; setHighlight(name); } }}
           onMouseDown={event => event.preventDefault()} onClick={event => { event.preventDefault(); event.stopPropagation(); activate(name); }}>
+          {index === activeIndex && highlightFill}
           <span>{rowLabel(name)}</span>
           {name === null && <ChevronDown size={15} aria-hidden="true" style={{ color: theme.textMuted }} />}
           {name === value && <Check size={15} aria-hidden="true" />}

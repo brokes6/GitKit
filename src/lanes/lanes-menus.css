@@ -37,7 +37,7 @@
   border: 0; border-radius: 10px; background: transparent; text-align: left; font-size: 13px;
 }
 .lk-tree-row:hover:not([aria-disabled]), .lk-menu-row:hover { background: var(--lk-hover); }
-.lk-tree-row[data-active], .lk-menu-row[data-active] { background: var(--lk-chip); }
+.lk-tree-row > .gk-choice-fill, .lk-menu-row[data-active] { background: var(--lk-chip); }
 .lk-tree-row[data-empty] { opacity: 0.55; }
 .lk-tree-trunk { font-weight: 650; cursor: pointer; }
 .lk-tree-trunk > svg, .lk-tree-trunk em { flex-shrink: 0; }
@@ -92,6 +92,7 @@
 .lk-create-title { font-size: 14px; font-weight: 650; }
 .lk-create-label { margin-top: 2px; color: var(--lk-muted); font-size: 12px; font-weight: 600; }
 .lk-base-options { display: flex; align-items: center; gap: 6px; }
+.lk-base-options > .lk-base-option:first-child { flex-shrink: 0; max-width: 104px; }
 .lk-base-options > .lk-picker:has(.lk-picker-trigger:not([data-active])) { flex-shrink: 0; }
 .lk-base-option > svg { flex-shrink: 0; }
 .lk-create-hint { overflow-wrap: anywhere; }
@@ -99,11 +100,14 @@
   display: inline-flex; align-items: center; gap: 6px; height: 28px; min-width: 0; max-width: 160px; padding: 0 10px;
   border: 1px solid var(--lk-border-strong); border-radius: 999px; background: transparent;
   color: var(--lk-sec); font: inherit; font-size: 12px; font-weight: 600;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  white-space: nowrap;
 }
 /* Selected base: a filled neutral chip, no colored frame. */
 .lk-base-option[data-active] {
   border-color: transparent; color: var(--lk-text);
+}
+.lk-base-option > .gk-choice-fill {
+  inset: -1px;
   background: color-mix(in srgb, var(--lk-text) 12%, transparent);
 }
 
@@ -138,8 +142,9 @@
   display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px;
   border-radius: 9px; font-size: 13px; cursor: pointer;
 }
-.lk-listbox-row[data-active] { background: var(--lk-hover); }
-.lk-listbox-row[aria-selected="true"] { background: var(--lk-chip); font-weight: 650; }
+.lk-listbox-row > .gk-choice-fill { background: var(--lk-hover); }
+.lk-listbox-row[aria-selected="true"] { font-weight: 650; }
+.lk-listbox-row[aria-selected="true"] > .gk-choice-fill { background: var(--lk-chip); }
 .lk-listbox-row[data-trunk] { color: var(--lk-sec); font-weight: 650; }
 .lk-listbox-row em { font-style: normal; font-size: 11px; color: var(--lk-muted); }
 .lk-listbox-trunk-icon { flex-shrink: 0; }

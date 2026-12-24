@@ -76,7 +76,7 @@ export const Lane = memo(function Lane({ model, view, slot, index, focused, curr
               : tx("还没有自己的提交")}</div>}
           {!view.isTrunk && view.fork && <ForkMarker branch={view.id} fork={view.fork} trunk={model.trunk} longLived={view.longLived} />}
         </div>
-        {/* A one-shot surge down the branch line after a push, pull, commit or new request. */}
+        {/* A one-shot surge down the branch line after a pull, commit or new request. */}
         <span className="lk-surge" aria-hidden="true" />
       </article>
     </div>

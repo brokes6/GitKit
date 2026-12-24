@@ -35,6 +35,10 @@ function descendants(element) {
 const header = (tree, action) => descendants(tree).find(node => node.props.action === action);
 const buttons = element => descendants(element.type(element.props)).filter(node => node.type === 'button');
 const actionButton = element => buttons(element).find(node => node.props.children === element.props.action);
+function countChange(tree, action) {
+  const heading = header(tree, action);
+  return descendants(heading.type(heading.props)).find(node => node.type === 'span').props['data-change'];
+}
 
 // Evaluate the real components with deterministic hook slots, without importing App's native startup.
 function harness(extra = {}) {
@@ -50,7 +54,7 @@ function harness(extra = {}) {
     useTheme: () => ({}), useEffect() {}, loadCommitDraft: () => draft,
     saveCommitDraft: (_, value) => { draft = value; }, resolveIdentityId: () => 'author',
     saveProjectIdentity() {}, workingFileKey: file => `${file.path}:${file.staged}`,
-    FileTree, memo: component => component, useMemo: read => read(),
+    FileTree, memo: component => component, useMemo: read => read(), useCallback: callback => callback,
     WorkingFileRow: () => null, Users: () => null, GitCommit: () => null,
     WorkspaceMessage: () => null, FolderCheck: () => null, AlertCircle: () => null,
     GitBranch: () => null, Pencil: () => null, ChevronDown: () => null, RotateCcw: () => null,
@@ -86,6 +90,45 @@ test('one bulk stage click submits every unstaged side, including partial and un
   assert.deepEqual(panel.stageCalls, [['modified.ts', 'partial.ts', 'new.ts']]);
   actionButton(header(tree, '全部取消暂存')).props.onClick();
   assert.deepEqual(panel.unstageCalls, [['partial.ts']]);
+});
+
+test('only successful single-file mutations highlight the matching side and full path', async () => {
+  const moved = { path: 'a/app.ts', staged: false, status: 'modified' };
+  const indexed = { ...moved, staged: true };
+  const other = { ...indexed, path: 'b/app.ts' };
+  const pending = Promise.withResolvers();
+  const panel = harness({ files: [moved, indexed, other], onStage: () => pending.promise,
+    onUnstage: async () => true });
+  const rows = tree => descendants(tree).filter(node => node.props.file).map(node => node.props);
+  const marked = tree => rows(tree).filter(row => row.arrived).map(row => row.file);
+  const move = (tree, file) => rows(tree).find(row => row.file === file).onToggleStage();
+  const staging = move(panel.render(), moved);
+  assert.deepEqual(marked(panel.render()), []);
+  pending.resolve(true);
+  await staging;
+  const staged = panel.render({ files: [indexed, other] });
+  assert.deepEqual(marked(staged), [indexed]);
+  assert.equal(countChange(staged, '全部暂存'), 'down');
+  assert.equal(countChange(staged, '全部取消暂存'), undefined);
+  await move(staged, indexed);
+  const unstaged = panel.render({ files: [moved, other] });
+  assert.deepEqual(marked(unstaged), [moved]);
+  assert.equal(countChange(unstaged, '全部暂存'), 'up');
+  assert.equal(countChange(unstaged, '全部取消暂存'), 'down');
+  await move(panel.render({ onStage: async () => false }), moved);
+  assert.deepEqual(marked(panel.render()), []);
+});
+
+test('bulk staging and unstaging only update counts even when a single file is left', async () => {
+  const panel = harness({ files: [files[0]], onStage: async () => true, onUnstage: async () => true });
+  await actionButton(header(panel.render(), '全部暂存')).props.onClick();
+  const result = panel.render({ files: [{ ...files[0], staged: true }] });
+  assert.equal(countChange(result, '全部取消暂存'), 'up');
+  assert.ok(!descendants(result).some(row => row.props.arrived));
+  await actionButton(header(result, '全部取消暂存')).props.onClick();
+  const reversed = panel.render({ files: [files[0]] });
+  assert.equal(countChange(reversed, '全部取消暂存'), 'down');
+  assert.ok(!descendants(reversed).some(row => row.props.arrived));
 });
 
 test('busy and in-flight commit states disable both bulk actions and reset without changing header types', async () => {

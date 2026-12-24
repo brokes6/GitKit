@@ -28,7 +28,8 @@ function harness() {
     setBases: () => updates.push("bases"), setTouched: () => updates.push("recent"),
     setCreate: update => { context.openForm = update(context.openForm); },
     setBusy: busy => updates.push(busy), tf: x => x,
-    toast: { success: () => updates.push("success"), error: () => updates.push("error") },
+    setCreated: message => { if (message) updates.push("success"); },
+    toast: { error: () => updates.push("error") },
   };
   runInNewContext(source, context);
   return { context, writes, updates, pending };
@@ -56,4 +57,13 @@ test("finishing a creation leaves a form reopened in the same repository intact"
   await finish;
   assert.deepEqual(updates, [true, "bases", "recent", "success", false]);
   assert.equal(context.openForm.base, "reopened");
+});
+
+test("failed creation keeps the form open without a success check", async () => {
+  const { context, updates, pending } = harness();
+  const finish = context.submit("new", "topic");
+  pending.reject(new Error("invalid branch"));
+  await finish;
+  assert.deepEqual(updates, [true, "error", false]);
+  assert.equal(context.openForm, context.create);
 });

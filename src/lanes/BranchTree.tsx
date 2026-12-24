@@ -6,6 +6,7 @@ import { remoteLaneId, treeRows } from "./stackModel";
 import type { StackModel } from "./stackModel";
 import { tf, tx } from "../i18n";
 import { useLastValue, usePresence } from "./usePresence";
+import { useChoiceHighlight } from "../useChoiceHighlight";
 
 // ─── branch tree ────────────────────────────────────────────────────────────
 
@@ -108,6 +109,10 @@ export function BranchTree({ model, laneIndex, highlight = [], current, onPick, 
   const grouped = useMemo(() => groupBranches(rows, model), [rows, model]);
   const [limit, setLimit] = useState(BRANCH_PAGE_SIZE);
   const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<string>();
+  // A newly picked branch can still be waiting for its lane to mount.
+  const selected = picked ?? highlight[0] ?? current;
+  const selectedFill = useChoiceHighlight("vertical");
   const [expanded, setExpanded] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const filter = query.trim().toLowerCase();
   const trunkIndex = laneIndex(model.trunk);
@@ -157,7 +162,11 @@ export function BranchTree({ model, laneIndex, highlight = [], current, onPick, 
       return [{ ...row, open }, ...(open ? branches.map(branch => ({ ...branch, folderPrefix: prefix })) : [])];
     });
   const branchActions = (id: string, name: string, switchBranch?: (name: string) => void) => ({
-    onClick: (event: MouseEvent<HTMLButtonElement>) => { if (event.detail <= 1) onPick(id); },
+    onClick: (event: MouseEvent<HTMLButtonElement>) => {
+      if (event.detail > 1) return;
+      if (checkout) setPicked(id); // Viewing a lane does not change the checked-out branch.
+      onPick(id);
+    },
     onDoubleClick: switchBranch && (() => switchBranch(name)),
     onKeyDown: switchBranch && ((event: KeyboardEvent<HTMLButtonElement>) => {
       if (event.key === "Enter" && event.shiftKey && !event.repeat) {
@@ -171,9 +180,10 @@ export function BranchTree({ model, laneIndex, highlight = [], current, onPick, 
     const node = model.nodes.get(name)!;
     const at = laneIndex(name);
     return <button key={name} type="button" className="lk-tree-row" title={name}
-        data-active={highlight.includes(name) || undefined} data-empty={node.empty || undefined}
+        data-empty={node.empty || undefined}
         style={{ "--lk-depth": depth, "--lk-branch": branchColor(name) } as CSSProperties}
         {...branchActions(name, name, current !== name ? checkout?.local : undefined)}>
+        {selected === name && selectedFill}
         <span className="lk-tree-indent" aria-hidden="true" />
         <span className="lk-dot" aria-hidden="true" />
         <span className="lk-tree-name">{prefix && <span className="sr-only">{prefix}/</span>}{prefix ? name.slice(prefix.length + 1) : name}</span>
@@ -189,6 +199,7 @@ export function BranchTree({ model, laneIndex, highlight = [], current, onPick, 
     return <button key={id} type="button" className="lk-tree-row lk-tree-remote" title={name}
         style={{ "--lk-depth": depth + 1, "--lk-branch": branchColor(name) } as CSSProperties}
         {...branchActions(id, name, isUpstream ? undefined : checkout?.remote)}>
+        {selected === id && selectedFill}
         <span className="lk-tree-indent" aria-hidden="true" />
         <span className="lk-dot" aria-hidden="true" />
         <span className="lk-tree-name">{prefix && <span className="sr-only">{prefix}</span>}{name.slice(prefix.length)}</span>
@@ -237,8 +248,8 @@ export function BranchTree({ model, laneIndex, highlight = [], current, onPick, 
       aria-label={tx("搜索分支")} placeholder={tf("搜索 {0} 条分支", branchCount)}
       onChange={e => { setQuery(e.target.value); setLimit(BRANCH_PAGE_SIZE); }} />}
     {showTrunk && <button type="button" className="lk-tree-row lk-tree-trunk" title={model.trunk}
-        data-active={highlight.includes(model.trunk) || undefined}
         {...branchActions(model.trunk, model.trunk, current !== model.trunk ? checkout?.local : undefined)}>
+        {selected === model.trunk && selectedFill}
         <GitBranch size={13} aria-hidden="true" /><span className="lk-tree-name">{model.trunk}</span>
         {current === model.trunk && <span className="lk-tag lk-tag-current">{tx("当前")}</span>}
         <SyncedBranchMark upstream={syncedUpstreams.get(model.trunk)} />

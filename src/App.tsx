@@ -5,6 +5,8 @@ import { backups } from "./migration";
 import { InstanceCard, InstanceFields } from "./InstanceCard";
 import { connectionMessage, instanceName, networkHint, readProfile, saveProfile, type AccountCheck, type InstanceProfile, type Provider } from "./instanceConnection";
 import { BranchSelect } from "./BranchSelect";
+import { useChoiceHighlight } from "./useChoiceHighlight";
+import { SuccessIcon } from "./SuccessIcon";
 import { FileTree, type FileTreeButtonProps } from "./FileTree";
 import { tf, tx, translateNativeMessage, getLanguage, getCurrentLanguage, setCurrentLanguage } from "./i18n";
 import type { Language } from "./i18n";
@@ -989,15 +991,16 @@ function CommitHashButton({ hash, shortHash }: { hash: string; shortHash: string
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   return <button type="button" className="gk-detail-icon flex items-center gap-1.5 px-1 py-1 cursor-pointer"
-    style={{ color: t.textMuted, borderRadius: R - 3 }} aria-label={tx("复制提交哈希")} title={tx("复制提交哈希")}
+    style={{ color: t.textMuted, borderRadius: R - 3 }} aria-label={tx("复制提交哈希")} title={copiedHash === hash ? tx("已复制") : tx("复制提交哈希")}
     onClick={async () => {
       try {
         await navigator.clipboard.writeText(hash); setCopiedHash(hash);
         if (timer.current) clearTimeout(timer.current);
         timer.current = setTimeout(() => setCopiedHash(null), 1500);
-      } catch { toast.error(tx("无法复制到剪贴板")); }
+      } catch { setCopiedHash(null); toast.error(tx("无法复制到剪贴板")); }
     }}>
-    {copiedHash === hash ? <Check size={13} style={{ color: t.green }} /> : <Copy size={13} />}
+    <SuccessIcon done={copiedHash === hash} size={13} color={t.green}><Copy size={13} /></SuccessIcon>
+    <span className="sr-only" role="status">{copiedHash === hash && tx("已复制")}</span>
     <span className="font-mono text-[11px]">{shortHash}</span>
   </button>;
 }
@@ -1652,15 +1655,16 @@ function StashDetail({ stash, files, selectedFile, onFileSelect, onExpand, onApp
 
 // ─── WorkingFileRow ───────────────────────────────────────────────────────────
 
-function WorkingFileRow({ file, name, button, disabled, onToggleStage, onDiscard, onIgnore }: {
+function WorkingFileRow({ file, name, button, disabled, arrived, onToggleStage, onDiscard, onIgnore }: {
   file: WorkingFile; name: string; button: FileTreeButtonProps; disabled: boolean;
+  arrived: boolean;
   onIgnore?: (event: React.MouseEvent) => void;
   onToggleStage: () => void; onDiscard?: () => void;
 }) {
   const statusLabel = { modified: "M", added: "A", deleted: "D", untracked: "?", renamed: "R", conflicted: "!" }[file.status];
   const discardLabel = file.status === "untracked" ? tx("删除此未跟踪文件") : tx("丢弃此文件的更改");
   const stageLabel = file.staged ? tx("取消暂存此文件") : tx("暂存此文件");
-  return <div className="lk-work-file" data-lk-selected={button["aria-selected"] || undefined}
+  return <div className="lk-work-file" data-arrived={arrived || undefined} data-lk-selected={button["aria-selected"] || undefined}
     onContextMenu={disabled ? undefined : onIgnore}>
     <button {...button} className={`${button.className} lk-work-file-select`}>
       <span aria-hidden="true" />
@@ -1685,30 +1689,32 @@ function WorkingFileRow({ file, name, button, disabled, onToggleStage, onDiscard
 
 // ─── ChangesPanel ─────────────────────────────────────────────────────────────
 
-function ChangesSectionHeader({ label, count, action, onAction, disabled }: {
+function ChangesSectionHeader({ label, count, previousCount = count, action, onAction, disabled }: {
   label: string; count: number; action: string; onAction: () => void; disabled: boolean;
+  previousCount?: number;
 }) {
   return <div className="lk-work-group-heading">
-    <h3>{label} <span>{count}</span></h3>
+    <h3>{label} <span key={count} data-change={count === previousCount ? undefined : count > previousCount ? "up" : "down"}>{count}</span></h3>
     {count > 0 && <button type="button" disabled={disabled} onClick={onAction}>{action}</button>}
   </div>;
 }
 
 const WorkspaceFileTree = memo(function WorkspaceFileTree({ files, staged, selectedPath, onSelect, disabled,
-  onToggleStage, onIgnore, onDiscard, protectedPaths }: {
+  onToggleStage, onIgnore, onDiscard, protectedPaths, previousCount, arrivedPath }: {
   files: WorkingFile[]; staged: boolean; selectedPath?: string; disabled: boolean;
-  onSelect: (file: WorkingFile | null) => void; onToggleStage: (paths: string[]) => Promise<void>;
+  onSelect: (file: WorkingFile | null) => void; onToggleStage: (toIndex: boolean, target: string | string[]) => Promise<void>;
+  previousCount?: number; arrivedPath?: string;
   onIgnore?: (event: React.MouseEvent, path: string) => void;
   onDiscard?: (path: string) => void; protectedPaths?: ReadonlySet<string>;
 }) {
   const label = staged ? tx("已暂存") : tx("未暂存");
   return <section><FileTree files={files} selectedPath={selectedPath} onSelect={onSelect} label={label}
     renderFile={(file, name, button) => <WorkingFileRow file={file} name={name} button={button} disabled={disabled}
-      onToggleStage={() => { void onToggleStage([file.path]); }}
+      arrived={file.path === arrivedPath} onToggleStage={() => onToggleStage(!staged, file.path)}
       onIgnore={onIgnore && file.status === "untracked" ? event => onIgnore(event, file.path) : undefined}
       onDiscard={onDiscard && !(file.hasStaged && protectedPaths?.has(file.path)) ? () => onDiscard(file.path) : undefined} />}>
-    <ChangesSectionHeader label={label} count={files.length} action={staged ? tx("全部取消暂存") : tx("全部暂存")}
-      onAction={() => { void onToggleStage(files.map(file => file.path)); }} disabled={disabled} />
+    <ChangesSectionHeader label={label} count={files.length} previousCount={previousCount} action={staged ? tx("全部取消暂存") : tx("全部暂存")}
+      onAction={() => onToggleStage(!staged, files.map(file => file.path))} disabled={disabled} />
   </FileTree></section>;
 });
 
@@ -1718,7 +1724,7 @@ function ChangesPanel({ files, selectedFile, onFileSelect, currentBranch, onStag
   onFileSelect: (f: WorkingFile | null) => void;
   currentBranch: string; busy: boolean;
   operationMessage?: string; unavailable?: string;
-  onStage: (files: string[]) => Promise<void>; onUnstage: (files: string[]) => Promise<void>;
+  onStage: (files: string[]) => Promise<boolean>; onUnstage: (files: string[]) => Promise<boolean>;
   identities: Identity[]; defaultIdentityId: string; projectKey: string;
   onCommit: (message: string, files: WorkingFile[], identity: Identity | null) => Promise<void>;
   onConfigureIdentity: () => void;
@@ -1754,6 +1760,20 @@ function ChangesPanel({ files, selectedFile, onFileSelect, currentBranch, onStag
 
   const staged = useMemo(() => files.filter(file => file.staged), [files]);
   const unstaged = useMemo(() => files.filter(file => !file.staged), [files]);
+  const [arrival, setArrival] = useState<{ path?: string; toIndex: boolean; staged: number; unstaged: number } | null>(null);
+  useEffect(() => {
+    if (!arrival) return;
+    const timer = window.setTimeout(() => setArrival(null), 560);
+    return () => window.clearTimeout(timer);
+  }, [arrival]);
+  const toggleStage = useCallback(async (toIndex: boolean, target: string | string[]) => {
+    setArrival(null);
+    const paths = Array.isArray(target) ? target : [target];
+    if (await (toIndex ? onStage : onUnstage)(paths)) {
+      // Partial files may already exist on both sides. Only mark the actual destination.
+      setArrival({ path: Array.isArray(target) ? undefined : target, toIndex, staged: staged.length, unstaged: unstaged.length });
+    }
+  }, [onStage, onUnstage, staged.length, unstaged.length]);
   const protectedPaths = useMemo(() => new Set(staged.filter(file => file.status === "added" || file.status === "renamed")
     .map(file => file.path)), [staged]);
   const locked = busy || committing;
@@ -1809,9 +1829,11 @@ function ChangesPanel({ files, selectedFile, onFileSelect, currentBranch, onStag
     <div className="lk-work-groups">
       <WorkspaceFileTree key={`unstaged:${projectKey}`} files={unstaged} staged={false} disabled={locked}
         selectedPath={selectedFile?.staged === false ? selectedFile.path : undefined} onSelect={onFileSelect}
-        onToggleStage={onStage} onIgnore={onIgnore} onDiscard={operationMessage ? undefined : onDiscard} protectedPaths={protectedPaths} />
+        previousCount={arrival?.unstaged} arrivedPath={!arrival?.toIndex ? arrival?.path : undefined}
+        onToggleStage={toggleStage} onIgnore={onIgnore} onDiscard={operationMessage ? undefined : onDiscard} protectedPaths={protectedPaths} />
       <WorkspaceFileTree key={`staged:${projectKey}`} files={staged} staged disabled={locked}
-        selectedPath={selectedFile?.staged ? selectedFile.path : undefined} onSelect={onFileSelect} onToggleStage={onUnstage} />
+        previousCount={arrival?.staged} arrivedPath={arrival?.toIndex ? arrival.path : undefined}
+        selectedPath={selectedFile?.staged ? selectedFile.path : undefined} onSelect={onFileSelect} onToggleStage={toggleStage} />
       {!operationMessage && <button className="lk-work-reset" type="button" disabled={locked} onClick={onDiscardAll}
         data-lk-destructive title={tx("丢弃工作区的所有更改（reset --hard + clean）")}>
         <RotateCcw size={12} aria-hidden="true" />{tx("重置工作区…")}
@@ -4098,6 +4120,8 @@ function IntegrationSettings({ provider, paths = [] }: { provider: Provider; pat
 // Second-level pane: theme palette and mode.
 function BackgroundAppearance() {
   const saved = useBackgroundSettings();
+  const styleFill = useChoiceHighlight();
+  const speedFill = useChoiceHighlight();
   const [draft, setDraft] = useState<Partial<typeof saved>>({});
   const bg = { ...saved, ...draft };
   const changed = (Object.keys(draft) as (keyof typeof saved)[]).some(key => draft[key] !== saved[key]);
@@ -4115,7 +4139,7 @@ function BackgroundAppearance() {
       <SettingsRow label={tx("背景样式")}>
         <div className="gk-settings-segment" role="group" aria-label={tx("背景样式")}>
           {styles.map(([style, label]) => <button key={style} type="button" aria-pressed={pattern === style}
-            onClick={() => preview({ style })}>{label}</button>)}
+            onClick={() => preview({ style })}>{pattern === style && styleFill}{label}</button>)}
         </div>
       </SettingsRow>
       <div className="gk-background-preview" data-theme={t.isDark ? "dark" : "light"} style={lanesTokens(t)} aria-hidden="true">
@@ -4141,7 +4165,7 @@ function BackgroundAppearance() {
           <SettingsRow label={tx("流动速度")}>
             <div className="gk-settings-segment" role="group" aria-label={tx("流动速度")}>
               {([1, 2] as const).map(speed => <button type="button" key={speed} aria-pressed={bg.barSpeed === speed}
-                onClick={() => preview({ barSpeed: speed })}>{speed}×</button>)}
+                onClick={() => preview({ barSpeed: speed })}>{bg.barSpeed === speed && speedFill}{speed}×</button>)}
             </div>
           </SettingsRow>
         </>}
@@ -4164,6 +4188,7 @@ function AppearanceSettings({ paletteId, setPaletteId, themeMode, setThemeMode }
     ? window.matchMedia("(prefers-color-scheme: dark)").matches
     : themeMode === "dark";
   const MODES: ThemeMode[] = ["light", "dark", "system"];
+  const modeFill = useChoiceHighlight();
 
   return <section className="gk-settings-page">
     <SettingsHeader title={tx("外观")} />
@@ -4173,7 +4198,7 @@ function AppearanceSettings({ paletteId, setPaletteId, themeMode, setThemeMode }
           {MODES.map(mode => {
             const { Icon, label } = THEME_META[mode];
             return <button key={mode} type="button" aria-pressed={themeMode === mode} onClick={() => setThemeMode(mode)}>
-              <Icon size={14} aria-hidden="true" />{tx(label)}
+              {themeMode === mode && modeFill}<Icon size={14} aria-hidden="true" />{tx(label)}
             </button>;
           })}
         </div>
@@ -6382,7 +6407,10 @@ export default function App() {
             if (activePathRef.current === p) openMergeDialogRef.current(mergeUpstream);
           } } : undefined,
         });
-      } else toast.success(tf("{0}完成", verbs[kind]), { id: tid, description: detail });
+      } else if (kind !== "push") {
+        // Push already reports success in the operation capsule and its dock control.
+        toast.success(tf("{0}完成", verbs[kind]), { id: tid, description: detail });
+      }
     } catch (e) {
       // A user cancel isn't a failure — dismiss quietly.
       if (isCancelled(e)) {
@@ -6775,7 +6803,7 @@ export default function App() {
   };
 
   const updateWorkingFiles = async (label: string, errorMessage: (error: unknown) => string, mutate: (path: string) => Promise<WorkingFile[]>) => {
-    if (!activeProject || gitBusy || busyLabel || workingOperationRef.current) return;
+    if (!activeProject || gitBusy || busyLabel || workingOperationRef.current) return false;
     const repoPath = activeProject.path;
     workingOperationRef.current = true;
     workingMutationEpoch.current.set(repoPath, (workingMutationEpoch.current.get(repoPath) ?? 0) + 1);
@@ -6783,8 +6811,10 @@ export default function App() {
     try {
       const fresh = await mutate(repoPath);
       applyWorkingStatusRef.current(repoPath, fresh);
+      return activePathRef.current === repoPath;
     } catch (error) {
       toast.error(errorMessage(error));
+      return false;
     } finally {
       workingMutationEpoch.current.set(repoPath, (workingMutationEpoch.current.get(repoPath) ?? 0) + 1);
       scheduleWorkingStatusRef.current(repoPath, true);
@@ -7844,6 +7874,8 @@ export default function App() {
             onFetch={gitAvailable && dataReady && !switching && remotes.length > 0 ? () => runGitAction("fetch") : undefined}
             onPull={hasHead && dataReady && !switching && operationKnown && !activeRepoOperation && remotes.length > 0 ? () => runGitAction("pull") : undefined}
             pushHint={pushHint?.key === pushHintKey ? pushHint.text : undefined} onInspectPush={inspectPush}
+            pushSucceeded={operationDisplay?.kind === "push" && operationDisplay.outcome === "success" && !operationClosing
+              && operationDisplay.context.path === path && operationDisplay.context.branch === currentBranch}
             onPush={activeProject && dataReady && !switching && remotes.length > 0 ? () => runGitAction("push") : undefined}
             onOpenChanges={openChangesPanel} changesOpen={changesDrawerOpen} onOpenCommit={openLaneCommit}
             onOpenSettings={() => { setSettingsSection("identity"); setSettingsOpen(true); }}

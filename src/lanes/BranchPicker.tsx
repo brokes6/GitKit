@@ -7,6 +7,7 @@ import { treeRows } from "./stackModel";
 import type { StackModel } from "./stackModel";
 import { useDismiss } from "./useDismiss";
 import { usePresence } from "./usePresence";
+import { useChoiceHighlight } from "../useChoiceHighlight";
 
 // A custom listbox for choosing a base branch. Options keep the stack tree's
 // indentation so the choice shows where the new branch will sit; typing filters.
@@ -17,8 +18,9 @@ const SEARCH_FROM = 8;
 const LIST_MAX = 300;
 const LIST_WIDTH = 290;
 
-export function BranchPicker({ model, value, onChange, showValue }: {
+export function BranchPicker({ model, value, onChange, showValue, selectedFill }: {
   model: StackModel; value: string; onChange: (name: string) => void;
+  selectedFill: React.ReactNode;
   /** Show the selected branch on the trigger (it isn't one of the quick chips). */
   showValue: boolean;
 }) {
@@ -26,6 +28,7 @@ export function BranchPicker({ model, value, onChange, showValue }: {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const highlightFill = useChoiceHighlight("vertical");
   // Only keyboard moves, opening and searching scroll the highlight into view.
   // A hovered row is already visible; scrolling it would slide the next row
   // under the pointer, highlight that one, and keep the list scrolling.
@@ -96,6 +99,7 @@ export function BranchPicker({ model, value, onChange, showValue }: {
       data-active={showValue || undefined} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
       style={showValue ? { "--lk-branch": branchColor(value) } as CSSProperties : undefined}
       onClick={() => open ? close() : openList()}>
+      {showValue && selectedFill}
       {showValue && <span className="lk-dot" aria-hidden="true" />}
       <span className="lk-picker-label">{showValue ? value : tx("其他分支")}</span>
       <ChevronDown size={13} aria-hidden="true" className="lk-picker-chevron" />
@@ -117,6 +121,7 @@ export function BranchPicker({ model, value, onChange, showValue }: {
             className="lk-listbox-row" data-active={i === active || undefined} data-trunk={o.trunk || undefined}
             style={{ "--lk-depth": q ? 0 : o.depth, "--lk-branch": branchColor(o.name) } as CSSProperties}
             onPointerMove={() => { if (i !== active) { reveal.current = false; setActive(i); } }} onPointerDown={(e) => e.preventDefault()} onClick={() => choose(o.name)}>
+            {i === active && highlightFill}
             {o.trunk ? <GitBranch size={13} aria-hidden="true" className="lk-listbox-trunk-icon" />
               : <>{!q && <span className="lk-tree-indent" aria-hidden="true" />}<span className="lk-dot" aria-hidden="true" /></>}
             <span className="lk-listbox-name">{highlight(o.name, q)}</span>

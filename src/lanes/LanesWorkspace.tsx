@@ -164,7 +164,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     return () => cancelAnimationFrame(raf);
   }, [slots, count]);
 
-  // Success moments: when a shown branch finishes a push or pull, gains a new
+  // The dock confirms pushes. When a shown branch finishes a pull, gains a new
   // tip, or gets its first request, a surge runs down its line and the field
   // ripples from its dot. Only changes between two loads of the same repository count.
   const marks = useRef<{ path: string; byLane: Map<string, readonly [number, number, string, boolean]> } | null>(null);
@@ -182,10 +182,9 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     for (const [id, [ahead, behind, head, requested]] of byLane) {
       const was = before.get(id);
       if (!was) continue;
-      const pushed = was[0] > 0 && ahead === 0;
       const pulled = was[1] > 0 && behind === 0;
       const moved = was[2] !== head && ahead >= was[0];
-      if (!pushed && !pulled && !moved && (was[3] || !requested)) continue;
+      if (!pulled && !moved && (was[3] || !requested)) continue;
       const card = stage.querySelector<HTMLElement>(`[data-lane-card="${CSS.escape(id)}"]`);
       if (!card) continue;
       // The surge ends where the branch line does: the oldest listed row or the fork marker.
@@ -215,10 +214,17 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     if (preview && !previewCommit) closePreview();
   }, [preview, previewCommit, closePreview]);
   const [create, setCreate] = useState<CreateRequest | null>(null);
+  const [created, setCreated] = useState("");
+  useEffect(() => {
+    if (!created) return;
+    const timer = window.setTimeout(() => setCreated(""), 1500);
+    return () => window.clearTimeout(timer);
+  }, [created]);
   const [busy, setBusy] = useState(false);
   const createRequest = useRef<symbol | null>(null);
   useLayoutEffect(() => {
     setCreate(null);
+    setCreated("");
     setFocus(null);
     setPreview(null);
     setBusy(false);
@@ -532,6 +538,9 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     setMenu(null);
     setPreview((previous) => previous?.anchor === anchor ? null : { slot, hash, anchor, keyboard });
   });
+  const navigatePreview = useEvent((hash: string, anchor: HTMLElement) => {
+    setPreview(previous => previous && { ...previous, hash, anchor, keyboard: true });
+  });
   const onOpenRequest = useEvent((branch: string) => props.onOpenRequest?.(branch));
   const handlers = useMemo<LaneHandlers>(() => ({
     onPick, onCreateFrom, onCheckout, onOpenChanges, onOpenCommit, onPreviewCommit, onHover, onDragStart, onFocus, laneIndex,
@@ -550,6 +559,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
     // From a commit, `base` is its hash; the recorded base is the lane it was picked in.
     const from = create.commit?.short ?? base;
     const recorded = create.commit ? create.base : base;
+    setCreated("");
     setBusy(true);
     try {
       await props.onCreateBranch(name, base);
@@ -559,7 +569,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
       // A fresh branch has no commits yet; mark it recent so it takes a "recent" lane.
       setTouched((t) => ({ ...t, [name]: Date.now() }));
       setCreate(open => open === create ? null : open);
-      toast.success(tf("已从 {0} 新建 {1}", from, name));
+      setCreated(tf("已从 {0} 新建 {1}", from, name));
     } catch (e) {
       if (createRequest.current === request) toast.error(tf("创建失败：{0}", e instanceof Error ? e.message : String(e)));
     } finally {
@@ -638,7 +648,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
 
       <LaneContextMenu menu={menu} onClose={closeMenu} />
       <DialogPresence key={path}>{preview && previewView && previewCommit ?
-        <CommitPreview key={`${preview.slot.key}:${preview.hash}`} anchor={preview.anchor} keyboard={preview.keyboard}
+        <CommitPreview key={preview.slot.key} anchor={preview.anchor} keyboard={preview.keyboard} onNavigate={navigatePreview}
           view={previewView} commit={previewCommit} relations={tracedLinks} request={props.requests?.[previewView.id]}
           onClose={closePreview} onOpenCommit={onOpenCommit} /> : null}</DialogPresence>
 
@@ -646,7 +656,7 @@ export function LanesWorkspace(props: LanesWorkspaceProps) {
       <div className="lk-drawer-host">{props.drawer}</div>
 
       <Dock {...props} model={model} current={currentBranch} laneIndex={laneIndex} onPick={showAnywhere}
-        create={create} defaultBase={defaultBase} busyCreate={busy}
+        create={create} defaultBase={defaultBase} busyCreate={busy} created={created}
         onOpenCreate={() => setCreate({ base: defaultBase, slotKey: focus?.slotKey })}
         onCloseCreate={() => setCreate(null)} onSubmitCreate={submitCreate}
         existing={branches.filter(b => !b.isRemote).map(b => b.name)} demo={demo} />

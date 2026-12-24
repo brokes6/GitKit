@@ -89,6 +89,14 @@ html, body {
   color: var(--lk-bg) !important;
 }
 
+.gk-success-icon, .gk-success-icon > span { display: inline-grid; place-items: center; flex: none; }
+.gk-success-icon > * { grid-area: 1 / 1; }
+.gk-success-icon:not([data-done]) > svg, .gk-success-icon[data-done] > span { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .gk-success-icon > * { transition: opacity 120ms ease-out, transform 150ms var(--gk-ease-out); }
+  .gk-success-icon:not([data-done]) > svg, .gk-success-icon[data-done] > span { transform: scale(.75); }
+}
+
 .gk-branch-select, .gk-branch-option {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   min-width: 0; text-align: left; font-size: 14px; line-height: 20px;
@@ -114,9 +122,14 @@ html, body {
   .gk-branch-options, .gk-branch-option[data-extra], .gk-branch-option[aria-expanded] svg, .gk-branch-select svg { animation: none; transition: none; }
 }
 .gk-branch-option { min-height: 35px; padding: 6px 9px; border-radius: var(--gk-radius-sm); cursor: pointer; }
-.gk-branch-option[data-active] { background: var(--branch-hover); }
+:is(button, span, [role="option"]):has(> .gk-choice-fill) { position: relative; isolation: isolate; }
+.gk-choice-fill {
+  position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit;
+  transform-origin: left center;
+}
+.gk-branch-option > .gk-choice-fill { background: var(--branch-hover); }
 .gk-branch-option[aria-selected="true"] { font-weight: 600; }
-.gk-branch-option[data-active][aria-selected="true"] { background: var(--branch-selected); }
+.gk-branch-option[aria-selected="true"] > .gk-choice-fill { background: var(--branch-selected); }
 .gk-branch-option svg { color: var(--branch-ring); }
 
 @media (prefers-reduced-motion: no-preference) {

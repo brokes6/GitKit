@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { BranchSelect } from "../BranchSelect";
+import { useChoiceHighlight } from "../useChoiceHighlight";
 import type { ThemeColors } from "../App";
 import { branchColor } from "../git";
 import { tf, tx } from "../i18n";
@@ -232,9 +233,10 @@ function Switch({ label, checked, onChange }: { label: string; checked: boolean;
 function Segment<T extends number>({ value, options, onChange }: {
   value: T; options: { value: T; label: string }[]; onChange: (v: T) => void;
 }) {
+  const fill = useChoiceHighlight();
   return <div className="gk-settings-segment" role="group">
     {options.map((o) => <button key={o.value} type="button" aria-pressed={o.value === value}
-      onClick={() => onChange(o.value)}>{o.label}</button>)}
+      onClick={() => onChange(o.value)}>{o.value === value && fill}{o.label}</button>)}
   </div>;
 }
 

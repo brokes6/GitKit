@@ -12,18 +12,19 @@ permissions:
 
 jobs:
   build:
+    name: build (${{ matrix.label }})
     strategy:
       fail-fast: false
       # 两个平台都会合并并上传同一个 latest.json，串行执行可避免 Release 资源竞态。
       max-parallel: 1
       matrix:
         include:
-          # macOS：通用二进制，一个包同时覆盖 Intel(x86_64) 与 Apple Silicon(arm64)
-          - platform: macos-latest
-            args: '--target universal-apple-darwin'
-            rust-targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
-          # Windows：x64
-          - platform: windows-latest
+          - label: macOS ARM64
+            platform: macos-latest
+            args: '--target aarch64-apple-darwin'
+            rust-targets: 'aarch64-apple-darwin'
+          - label: Windows x64
+            platform: windows-latest
             args: ''
             rust-targets: ''
 
@@ -77,7 +78,7 @@ jobs:
             echo
             echo '---'
             echo
-            echo '自动构建产物：macOS 通用包(.dmg / .app.tar.gz) 与 Windows(.exe / .msi)。'
+            echo 'macOS 安装包仅支持 Apple Silicon（ARM64），提供 .dmg 和 .app.tar.gz。Windows x64 提供 .exe 和 .msi。'
             echo
             echo '客户端「设置 → 检查更新」可自动更新到本版本。'
             echo

@@ -16,6 +16,8 @@ import type { CreateRequest, LanesWorkspaceProps } from "./types";
 import { useDismiss } from "./useDismiss";
 import { useLastValue, usePresence } from "./usePresence";
 import { useDockPanelMotion } from "./useDockPanelMotion";
+import { useChoiceHighlight } from "../useChoiceHighlight";
+import { SuccessIcon } from "../SuccessIcon";
 import { getCurrentLanguage, tf, tx } from "../i18n";
 import "./dock-motion.css";
 
@@ -35,9 +37,9 @@ function measureDockSegments(buttons: HTMLButtonElement[]) {
 
 export function Dock({ project, projects, model, demo, status, changes, current, laneIndex, onPick, onCheckout, onCheckoutRemote, onSelectProject, onOpenProject, onCloneProject,
   readProjectStatus, onOpenChanges, changesOpen, onFetch, onPull, onPush, pushHint, onInspectPush, busy, moreActions, onOpenSettings, inbox,
-  create, defaultBase, busyCreate, onOpenCreate, onCloseCreate, onSubmitCreate, existing }: LanesWorkspaceProps & {
+  create, defaultBase, busyCreate, created, pushSucceeded, onOpenCreate, onCloseCreate, onSubmitCreate, existing }: LanesWorkspaceProps & {
   model: StackModel | null; current?: LaneBranch; laneIndex: (branch: string) => number; onPick: (b: string) => void;
-  create: CreateRequest | null; defaultBase: string; busyCreate: boolean;
+  create: CreateRequest | null; defaultBase: string; busyCreate: boolean; created: string;
   onOpenCreate: () => void; onCloseCreate: () => void; onSubmitCreate: (name: string, base: string) => void;
   existing: string[];
 }) {
@@ -163,7 +165,7 @@ export function Dock({ project, projects, model, demo, status, changes, current,
         <RoundButton action="pull" label={tx("拉取")} title={tx("将远程更新拉取到当前分支")} onClick={busy ? undefined : onPull} busy={busy === "pull"} badge={behind || undefined}
           icon={<ActionIcon action="pull" />} />
         <RoundButton action="push" onInspect={onInspectPush} title={pushHint ?? (unpublished ? tx("将当前分支发布到远程") : tx("将本地提交推送到远程分支"))} label={unpublished ? tx("发布分支") : tx("推送")} onClick={busy ? undefined : onPush} busy={busy === "push"}
-          badge={ahead || (unpublished ? "+" : undefined)} icon={<ActionIcon action="push" />} />
+          badge={ahead || (unpublished ? "+" : undefined)} icon={<ActionIcon action="push" />} succeeded={pushSucceeded} />
         {hasMore && <div className="lk-seg-wrap">
           <RoundButton label={tx("更多操作")} onClick={e => toggle("more", e.currentTarget)} active={menu === "more"}
             icon={<MoreHorizontal size={16} aria-hidden="true" />} />
@@ -184,10 +186,11 @@ export function Dock({ project, projects, model, demo, status, changes, current,
       </div>
 
       <div className="lk-primary-wrap">
-        <button type="button" className="lk-primary" ref={createTrigger} data-lk-create-toggle disabled={!model} aria-expanded={!!create}
+        <button type="button" className="lk-primary" ref={createTrigger} data-lk-create-toggle disabled={!model} aria-expanded={!!create} title={created || undefined}
           onClick={() => { setMenu(null); if (create) onCloseCreate(); else onOpenCreate(); }}>
-          {tx("新建分支")}<ArrowRight size={15} aria-hidden="true" />
+          {tx("新建分支")}<SuccessIcon done={!!created && !create} size={15}><ArrowRight size={15} /></SuccessIcon>
         </button>
+        <span className="sr-only" role="status">{created}</span>
         {createPresence.mounted && shownCreate && shownModel && <div className="lk-dock-window">
           <CreatePopover trigger={createTrigger} popRef={createRef} attrs={createPresence.attrs}
             open={createOpen} model={shownModel} initialBase={shownCreate.base || defaultBase} commit={shownCreate.commit} busy={busyCreate}
@@ -244,14 +247,16 @@ function ProjectRows({ projects, activePath, activeCount, open, read, select }: 
   </div>;
 }
 
-function RoundButton({ label, title, action, icon, onClick, onInspect, busy, badge, active }: {
+function RoundButton({ label, title, action, icon, onClick, onInspect, busy, badge, active, succeeded }: {
+  succeeded?: boolean;
   label: string; title?: string; action?: "fetch" | "pull" | "push"; onInspect?: () => void; icon: ReactNode; onClick?: React.MouseEventHandler<HTMLButtonElement>; busy?: boolean; badge?: number | string; active?: boolean;
 }) {
+  const glyph = busy ? <RefreshCw size={15} aria-hidden="true" className="lk-spin" /> : icon;
   return <button type="button" className="lk-round" data-action={action} data-hint={action ? title : undefined} title={action ? undefined : title ?? label} aria-expanded={active} aria-label={badge ? `${label} (${badge})` : label}
     aria-description={action === "push" ? title : undefined} onMouseEnter={onInspect} onFocus={onInspect}
     onClick={onClick} disabled={!onClick || busy} data-busy={busy || undefined} data-active={active || undefined}
     aria-busy={busy || undefined}>
-    {busy ? <RefreshCw size={15} aria-hidden="true" className="lk-spin" /> : icon}
+    {action === "push" ? <SuccessIcon done={!!succeeded && !busy} size={17} color="var(--lk-green)">{glyph}</SuccessIcon> : glyph}
     {badge !== undefined && !busy && <span className="lk-round-badge">{badge}</span>}
   </button>;
 }
@@ -288,6 +293,7 @@ function CreatePopover({ trigger, popRef, attrs, open, model, initialBase, commi
   const branchColor = useBranchColor();
   const [name, setName] = useState("");
   const [base, setBase] = useState(initialBase);
+  const baseFill = useChoiceHighlight();
   const inputRef = useRef<HTMLInputElement>(null);
   useDismiss(open, popRef, onClose, "[data-lk-create-toggle]", trigger);
   // Each logical open (including one that interrupts the exit) starts a fresh form.
@@ -311,13 +317,15 @@ function CreatePopover({ trigger, popRef, attrs, open, model, initialBase, commi
         <code>{commit.short}</code><span>{commit.message.split("\n", 1)[0]}</span>
       </div> : <div className="lk-base-options">
         <button type="button" className="lk-base-option" title={model.trunk} aria-pressed={onTrunk} data-active={onTrunk || undefined} onClick={() => setBase(model.trunk)}>
+          {onTrunk && baseFill}
           <GitBranch size={13} aria-hidden="true" /><span className="lk-picker-label">{model.trunk}</span>
         </button>
         {initialBase !== model.trunk && <button type="button" className="lk-base-option" title={initialBase} aria-pressed={base === initialBase} data-active={base === initialBase || undefined}
           style={{ "--lk-branch": branchColor(initialBase) } as CSSProperties} onClick={() => setBase(initialBase)}>
+          {base === initialBase && baseFill}
           <span className="lk-dot" aria-hidden="true" /><span className="lk-picker-label">{initialBase}</span>
         </button>}
-        <BranchPicker model={model} value={base} onChange={setBase} showValue={base !== model.trunk && base !== initialBase} />
+        <BranchPicker model={model} value={base} onChange={setBase} showValue={base !== model.trunk && base !== initialBase} selectedFill={baseFill} />
       </div>}
       <p className="lk-create-hint">{error ?? (commit
         ? tf("从 {0} 里的这个提交拉出，不会切换当前分支", initialBase)

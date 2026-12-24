@@ -130,7 +130,7 @@ cargo check --manifest-path src-tauri/Cargo.toml
 npm run tauri build
 ```
 
-发布工作流会在推送 `v*` Tag 时构建 macOS 通用包和 Windows x64 安装包。签名、公证和更新分发参见 [RELEASE.md](RELEASE.md)。更新包签名与操作系统代码签名是两件事。
+推送 `v*` Tag 后，发布工作流会构建 macOS 和 Windows x64 安装包。macOS 安装包仅支持 Apple Silicon（ARM64）。签名、公证和更新分发参见 [RELEASE.md](RELEASE.md)。更新包签名与操作系统代码签名是两件事。
 
 </details>
 

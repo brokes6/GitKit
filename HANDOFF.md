@@ -19,9 +19,10 @@ cd GitKit
 npm install
 npm run tauri dev        # 开发(首次编译 Rust 较久)
 
-# 打包 .app(通用二进制)
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-npm run tauri build      # 产物在 src-tauri/target/release/bundle/
+# 打包 macOS .app（仅 Apple Silicon）
+rustup target add aarch64-apple-darwin
+npm run tauri build -- --target aarch64-apple-darwin
+# 产物在 src-tauri/target/aarch64-apple-darwin/release/bundle/
 ```
 
 改了 `src-tauri/**`(Rust)必须重启 `tauri dev` 重编;改前端(`src/**`)热更新即可。

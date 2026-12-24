@@ -53,12 +53,12 @@ export APPLE_ID="you@example.com"
 export APPLE_PASSWORD="abcd-efgh-ijkl-mnop"    # App 专用密码
 export APPLE_TEAM_ID="TEAMID"
 
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-npm run tauri build -- --target universal-apple-darwin
+rustup target add aarch64-apple-darwin
+npm run tauri build -- --target aarch64-apple-darwin
 ```
 
-产物在 `src-tauri/target/universal-apple-darwin/release/bundle/`:
-- `macos/GitKit.app`、`dmg/GitKit_x.y.z_universal.dmg`
+macOS 产物仅支持 Apple Silicon（ARM64），位于 `src-tauri/target/aarch64-apple-darwin/release/bundle/`。
+- `macos/GitKit.app`、`dmg/GitKit_x.y.z_aarch64.dmg`
 - `macos/GitKit.app.tar.gz` + `GitKit.app.tar.gz.sig`(**更新包 + 签名**,`createUpdaterArtifacts: true` 才生成)
 
 Tauri 会自动:签名 → 开启 Hardened Runtime → 提交公证 → staple(装订公证票据)。
@@ -78,7 +78,7 @@ Tauri 会自动:签名 → 开启 Hardened Runtime → 提交公证 → staple(�
      "notes": "本次更新说明",
      "pub_date": "2026-07-08T00:00:00Z",
      "platforms": {
-       "darwin-universal": {
+       "darwin-aarch64": {
          "signature": "把 GitKit.app.tar.gz.sig 的内容粘到这里",
          "url": "https://github.com/你的账号/gitkit/releases/download/v0.2.0/GitKit.app.tar.gz"
        }
@@ -98,6 +98,7 @@ Tauri 会自动:签名 → 开启 Hardened Runtime → 提交公证 → staple(�
 - [ ] 导出了 `APPLE_SIGNING_IDENTITY` + `APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID`
 - [ ] 公证成功(日志出现 `Notarization finished` / staple 成功)
 - [ ] `latest.json` 的 `signature` 用的是本次 `.sig`、`url` 指向本次 Release 的 tar.gz
+- [ ] macOS 更新包只列在 `darwin-aarch64` 下，保留 Windows 的更新条目
 - [ ] 私钥已离线备份
 
 ---

@@ -130,7 +130,7 @@ cargo check --manifest-path src-tauri/Cargo.toml
 npm run tauri build
 ```
 
-The release workflow builds macOS universal and Windows x64 packages for `v*` tags. See [RELEASE.md](RELEASE.md) for signing, notarization, and updater distribution. An update signature is separate from operating-system code signing.
+The release workflow builds packages for Apple Silicon Macs (ARM64 only) and Windows x64 on `v*` tags. See [RELEASE.md](RELEASE.md) for signing, notarization, and updater distribution. An update signature is separate from operating-system code signing.
 
 </details>
 

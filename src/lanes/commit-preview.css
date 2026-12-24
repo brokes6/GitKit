@@ -14,7 +14,13 @@
   --lk-pop-from: translateY(-3px);
   transition: opacity 150ms var(--lk-ease), transform 150ms var(--lk-ease);
 }
-.lk-commit-preview[data-above] { --lk-pop-from: translateY(3px); }
+.lk-commit-preview[data-side="above"] { --lk-pop-from: translateY(3px); }
+.lk-commit-preview[data-side="right"] { --lk-pop-from: translateX(-4px); }
+.lk-commit-preview[data-side="left"] { --lk-pop-from: translateX(4px); }
+@media (prefers-reduced-motion: no-preference) {
+  .lk-preview-content { animation: lk-preview-content-in 120ms ease-out; }
+}
+@keyframes lk-preview-content-in { from { opacity: .35; } }
 /* The entrance delay leaves a double-click free to open the full details. */
 .lk-popover.lk-commit-preview[data-state="open"]:not([data-keyboard]) { transition-delay: 140ms; }
 .lk-popover.lk-commit-preview[data-state="open"][data-keyboard] { transition: none; }

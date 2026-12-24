@@ -15,6 +15,7 @@ import type { MrLineCommentActions } from "./MergeRequestDiffComment";
 import type { MrDiffCommentPosition, MrDiffCommentResult } from "./mergeRequestTypes";
 import { mrDiscussionDiffPosition, mrDiscussionDiffTarget } from "./mrDiffCommentHelpers";
 import { MergeRequestAvatar } from "./MergeRequestAvatar";
+import { useChoiceHighlight } from "./useChoiceHighlight";
 import "./styles/mergeRequests.css";
 
 export type MergeRequestTab = "overview" | "changes" | "discussion";
@@ -188,6 +189,8 @@ export function MergeRequestPopover({ glabInstance, onRetryGithub, theme, snapsh
   const openRef = useRef(open);
   openRef.current = open;
   const [filter, setFilter] = useState<ListFilter>("all");
+  const providerFill = useChoiceHighlight();
+  const filterFill = useChoiceHighlight();
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -342,13 +345,13 @@ export function MergeRequestPopover({ glabInstance, onRetryGithub, theme, snapsh
         {["GitLab", "GitHub"].map(provider => <label className="gkm-inbox-choice" key={provider}>
           <input type="radio" name="gkm-inbox-provider" checked={(provider === "GitHub") === githubSelected}
             onChange={() => onProvider(provider === "GitHub")} />
-          <span>{provider}</span>
+          <span>{(provider === "GitHub") === githubSelected && providerFill}{provider}</span>
         </label>)}
       </div>}
       {!githubSelected && configured && <div className="gkm-filters" role="radiogroup" aria-label={tx("按我的角色筛选")}>
         {filters.map(([value, label]) => <label className="gkm-inbox-choice" key={value}>
           <input type="radio" name="gkm-inbox-role" checked={filter === value} onChange={() => setFilter(value)} />
-          <span>{tx(label)}{hasCache && <small>{value === "all" ? items.length : items.filter(item => item.roles.includes(value)).length}</small>}</span>
+          <span>{filter === value && filterFill}{tx(label)}{hasCache && <small>{value === "all" ? items.length : items.filter(item => item.roles.includes(value)).length}</small>}</span>
         </label>)}
       </div>}
     </header>
